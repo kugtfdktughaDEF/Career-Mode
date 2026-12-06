@@ -1,0 +1,6 @@
+{
+  "name": "Career Mode",
+  "description": "Basketball career management simulator for Player Lock progression from High School through the NBA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

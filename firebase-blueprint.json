@@ -1,0 +1,452 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated Career Mode user account and preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 512 },
+        "activeCareerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "preferences": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "Career": {
+      "title": "Career",
+      "description": "Independent basketball career save owned by a user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "archived": { "type": "boolean" },
+        "currentStage": { "type": "string", "enum": ["High School", "AAU", "College", "NBA"] },
+        "currentTeamId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "currentTeamName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "currentSeasonId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "currentSeasonLabel": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "overallRating": { "type": "integer" },
+        "xpBalance": { "type": "integer" },
+        "progressionLevel": { "type": "integer" },
+        "progressionXpIntoLevel": { "type": "integer" },
+        "progressionXpForNextLevel": { "type": "integer" },
+        "playerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "playerSummary": { "type": "object" },
+        "careerStatsSummary": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "archived",
+        "currentStage",
+        "currentTeamName",
+        "currentSeasonLabel",
+        "overallRating",
+        "xpBalance",
+        "progressionLevel",
+        "progressionXpIntoLevel",
+        "progressionXpForNextLevel",
+        "playerId",
+        "playerSummary",
+        "careerStatsSummary",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Player": {
+      "title": "Player",
+      "description": "Biographical, physical, and archetype identity of a career player.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "firstName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "lastName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "jerseyNumber": { "type": "integer" },
+        "position": { "type": "string", "enum": ["PG", "SG", "SF", "PF", "C"] },
+        "secondaryPosition": { "type": "string", "enum": ["None", "PG", "SG", "SF", "PF", "C"] },
+        "height": { "type": "string", "minLength": 2, "maxLength": 16 },
+        "weight": { "type": "integer" },
+        "wingspan": { "type": "string", "minLength": 2, "maxLength": 16 },
+        "dominantHand": { "type": "string", "enum": ["Right", "Left"] },
+        "country": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "dateOfBirth": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "highSchool": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "archetype": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "startingStage": { "type": "string", "enum": ["High School", "AAU", "College", "NBA"] },
+        "portraitUrl": { "type": "string", "maxLength": 512 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "careerId",
+        "ownerId",
+        "firstName",
+        "lastName",
+        "jerseyNumber",
+        "position",
+        "secondaryPosition",
+        "height",
+        "weight",
+        "wingspan",
+        "dominantHand",
+        "country",
+        "dateOfBirth",
+        "highSchool",
+        "archetype",
+        "startingStage",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Team": {
+      "title": "Team",
+      "description": "Team roster assignment within a career.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "stage": { "type": "string", "enum": ["High School", "AAU", "College", "NBA"] },
+        "conference": { "type": "string", "maxLength": 60 },
+        "wins": { "type": "integer" },
+        "losses": { "type": "integer" },
+        "isCurrent": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "careerId", "ownerId", "name", "stage", "wins", "losses", "isCurrent", "createdAt", "updatedAt"]
+    },
+    "Season": {
+      "title": "Season",
+      "description": "Season ledger and progression snapshot for a career.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "stage": { "type": "string", "enum": ["High School", "AAU", "College", "NBA"] },
+        "teamId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "teamName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "isCurrent": { "type": "boolean" },
+        "gamesPlayed": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "careerId", "ownerId", "label", "stage", "teamId", "teamName", "isCurrent", "gamesPlayed", "createdAt", "updatedAt"]
+    },
+    "Game": {
+      "title": "Game",
+      "description": "Individual Player Lock game record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "seasonId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "opponent": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "result": { "type": "string", "enum": ["W", "L"] },
+        "teamScore": { "type": "integer" },
+        "opponentScore": { "type": "integer" },
+        "minutes": { "type": "integer" },
+        "points": { "type": "integer" },
+        "rebounds": { "type": "integer" },
+        "assists": { "type": "integer" },
+        "steals": { "type": "integer" },
+        "blocks": { "type": "integer" },
+        "xpEarned": { "type": "integer" },
+        "playedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "careerId", "ownerId", "seasonId", "opponent", "result", "teamScore", "opponentScore", "minutes", "points", "rebounds", "assists", "xpEarned", "createdAt", "updatedAt"]
+    },
+    "Statistic": {
+      "title": "Statistic",
+      "description": "Aggregated season or stage statistical split.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "scope": { "type": "string", "maxLength": 40 },
+        "gamesPlayed": { "type": "integer" },
+        "ppg": { "type": "number" },
+        "rpg": { "type": "number" },
+        "apg": { "type": "number" },
+        "fgPct": { "type": "number" },
+        "threePct": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "careerId", "ownerId", "scope", "gamesPlayed", "ppg", "rpg", "apg", "createdAt", "updatedAt"]
+    },
+    "Attribute": {
+      "title": "Attribute",
+      "description": "Player attribute rating and cap architecture record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "category": { "type": "string", "maxLength": 40 },
+        "key": { "type": "string", "maxLength": 40 },
+        "label": { "type": "string", "maxLength": 60 },
+        "currentValue": { "type": "integer" },
+        "maxCap": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "careerId", "ownerId", "category", "key", "label", "currentValue", "maxCap", "createdAt", "updatedAt"]
+    },
+    "Badge": {
+      "title": "Badge",
+      "description": "Player badge architecture record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 60 },
+        "category": { "type": "string", "maxLength": 40 },
+        "tier": { "type": "string", "enum": ["Locked", "Bronze", "Silver", "Gold", "Hall of Fame"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "careerId", "ownerId", "name", "category", "tier", "createdAt", "updatedAt"]
+    },
+    "XpTransaction": {
+      "title": "XpTransaction",
+      "description": "Immutable XP ledger transaction.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "amount": { "type": "integer" },
+        "source": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "careerId", "ownerId", "amount", "source", "createdAt"]
+    },
+    "Achievement": {
+      "title": "Achievement",
+      "description": "Career milestone or accolade record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 200 },
+        "stage": { "type": "string", "maxLength": 40 },
+        "unlockedAtLabel": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "careerId", "ownerId", "title", "description", "stage", "createdAt"]
+    },
+    "CareerEvent": {
+      "title": "CareerEvent",
+      "description": "Scheduled or historical career event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 80 },
+        "eventType": { "type": "string", "maxLength": 40 },
+        "stage": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["upcoming", "completed", "dismissed"] },
+        "dateLabel": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "careerId", "ownerId", "title", "eventType", "stage", "status", "dateLabel", "createdAt", "updatedAt"]
+    },
+    "Recruiting": {
+      "title": "Recruiting",
+      "description": "Recruiting interest and offer record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "programName": { "type": "string", "maxLength": 80 },
+        "interestLevel": { "type": "integer" },
+        "offerStatus": { "type": "string", "enum": ["Target", "Interested", "Offered", "Committed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "careerId", "ownerId", "programName", "interestLevel", "offerStatus", "createdAt", "updatedAt"]
+    },
+    "Contract": {
+      "title": "Contract",
+      "description": "Player contract term sheet.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "teamName": { "type": "string", "maxLength": 80 },
+        "annualValue": { "type": "integer" },
+        "years": { "type": "integer" },
+        "status": { "type": "string", "enum": ["Active", "Pending", "Expired"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "careerId", "ownerId", "teamName", "annualValue", "years", "status", "createdAt", "updatedAt"]
+    },
+    "Endorsement": {
+      "title": "Endorsement",
+      "description": "Brand endorsement deal.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "brandName": { "type": "string", "maxLength": 80 },
+        "tier": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["Active", "Negotiating", "Completed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "careerId", "ownerId", "brandName", "tier", "status", "createdAt", "updatedAt"]
+    },
+    "Relationship": {
+      "title": "Relationship",
+      "description": "Coach, agent, teammate, or media relationship.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "personName": { "type": "string", "maxLength": 80 },
+        "role": { "type": "string", "maxLength": 40 },
+        "trustScore": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "careerId", "ownerId", "personName", "role", "trustScore", "createdAt", "updatedAt"]
+    },
+    "Injury": {
+      "title": "Injury",
+      "description": "Medical and injury log.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "bodyPart": { "type": "string", "maxLength": 60 },
+        "severity": { "type": "string", "enum": ["Minor", "Moderate", "Severe"] },
+        "gamesOut": { "type": "integer" },
+        "status": { "type": "string", "enum": ["Active", "Recovered"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "careerId", "ownerId", "bodyPart", "severity", "gamesOut", "status", "createdAt", "updatedAt"]
+    },
+    "League": {
+      "title": "League",
+      "description": "Custom or active league configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 80 },
+        "stage": { "type": "string", "enum": ["High School", "AAU", "College", "NBA", "Custom"] },
+        "teamCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "careerId", "ownerId", "name", "stage", "teamCount", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Private user account profile and application preferences."
+    },
+    "/careers/{careerId}": {
+      "schema": { "$ref": "#/entities/Career" },
+      "description": "Top-level career saves scoped strictly to ownerId."
+    },
+    "/careers/{careerId}/players/{playerId}": {
+      "schema": { "$ref": "#/entities/Player" },
+      "description": "Player bio, physical measurables, and archetype for a career."
+    },
+    "/careers/{careerId}/teams/{teamId}": {
+      "schema": { "$ref": "#/entities/Team" },
+      "description": "Teams associated with a career."
+    },
+    "/careers/{careerId}/seasons/{seasonId}": {
+      "schema": { "$ref": "#/entities/Season" },
+      "description": "Season records for a career."
+    },
+    "/careers/{careerId}/games/{gameId}": {
+      "schema": { "$ref": "#/entities/Game" },
+      "description": "Player Lock game logs for a career."
+    },
+    "/careers/{careerId}/statistics/{statId}": {
+      "schema": { "$ref": "#/entities/Statistic" },
+      "description": "Aggregated statistics splits for a career."
+    },
+    "/careers/{careerId}/attributes/{attrId}": {
+      "schema": { "$ref": "#/entities/Attribute" },
+      "description": "Player attribute architecture records for a career."
+    },
+    "/careers/{careerId}/badges/{badgeId}": {
+      "schema": { "$ref": "#/entities/Badge" },
+      "description": "Player badge architecture records for a career."
+    },
+    "/careers/{careerId}/xpTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/XpTransaction" },
+      "description": "XP ledger transactions for a career."
+    },
+    "/careers/{careerId}/achievements/{achievementId}": {
+      "schema": { "$ref": "#/entities/Achievement" },
+      "description": "Unlocked career achievements and honors."
+    },
+    "/careers/{careerId}/careerEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/CareerEvent" },
+      "description": "Scheduled and historical career events."
+    },
+    "/careers/{careerId}/recruiting/{recruitId}": {
+      "schema": { "$ref": "#/entities/Recruiting" },
+      "description": "Recruiting interest and college offer records."
+    },
+    "/careers/{careerId}/contracts/{contractId}": {
+      "schema": { "$ref": "#/entities/Contract" },
+      "description": "Career contract records."
+    },
+    "/careers/{careerId}/endorsements/{endorsementId}": {
+      "schema": { "$ref": "#/entities/Endorsement" },
+      "description": "Brand endorsement deals for a career."
+    },
+    "/careers/{careerId}/relationships/{relationshipId}": {
+      "schema": { "$ref": "#/entities/Relationship" },
+      "description": "Coach, agent, and teammate relationship scores."
+    },
+    "/careers/{careerId}/injuries/{injuryId}": {
+      "schema": { "$ref": "#/entities/Injury" },
+      "description": "Injury history and recovery tracking."
+    },
+    "/careers/{careerId}/leagues/{leagueId}": {
+      "schema": { "$ref": "#/entities/League" },
+      "description": "League configurations within a career."
+    }
+  }
+}
