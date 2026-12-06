@@ -71,6 +71,11 @@ export interface CareerStatsSummary {
   bpg: number;
   fgPct: number;
   threePct: number;
+  ftPct?: number;
+  wins?: number;
+  losses?: number;
+  winPct?: number;
+  avgEfficiency?: number;
 }
 
 export interface Career {
@@ -142,29 +147,201 @@ export interface SeasonRecord {
   teamName: string;
   isCurrent: boolean;
   gamesPlayed: number;
+  gamesStarted?: number;
+  wins?: number;
+  losses?: number;
+  ppg?: number;
+  rpg?: number;
+  apg?: number;
+  spg?: number;
+  bpg?: number;
+  fgPct?: number;
+  threePct?: number;
+  ftPct?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
+
+export interface XpBreakdown {
+  base: number;
+  scoring: number;
+  rebounding: number;
+  playmaking: number;
+  defense: number;
+  winBonus: number;
+  milestones: number;
+  records: number;
+  total: number;
+}
+
+export type GameEntrySource = 'manual' | 'screenshot';
 
 export interface GameRecord {
   id: string;
   careerId: string;
   ownerId: string;
+  playerId?: string;
   seasonId: string;
+  seasonLabel?: string;
+  teamId?: string;
+  teamName?: string;
+  competition?: string;
+  gameDate?: string;
+  homeAway?: 'Home' | 'Away';
+  started?: boolean;
   opponent: string;
   result: 'W' | 'L';
   teamScore: number;
   opponentScore: number;
   minutes: number;
   points: number;
+  offRebounds?: number;
+  defRebounds?: number;
   rebounds: number;
   assists: number;
   steals?: number;
   blocks?: number;
+  turnovers?: number;
+  fouls?: number;
+  fgm?: number;
+  fga?: number;
+  tpm?: number;
+  tpa?: number;
+  ftm?: number;
+  fta?: number;
+  fgPct?: number;
+  threePct?: number;
+  ftPct?: number;
+  pointsPerMinute?: number;
+  efficiency?: number;
+  doubleDouble?: boolean;
+  tripleDouble?: boolean;
+  entrySource?: GameEntrySource;
   xpEarned: number;
+  xpBreakdown?: XpBreakdown;
   playedAt?: string;
+  notes?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface GameEntryInput {
+  gameDate: string;
+  opponent: string;
+  teamId: string;
+  teamName: string;
+  competition: string;
+  seasonId: string;
+  seasonLabel: string;
+  homeAway: 'Home' | 'Away';
+  started: boolean;
+  result: 'W' | 'L';
+  teamScore: number;
+  opponentScore: number;
+  minutes: number;
+  points: number;
+  offRebounds: number;
+  defRebounds: number;
+  assists: number;
+  steals: number;
+  blocks: number;
+  turnovers: number;
+  fouls: number;
+  fgm: number;
+  fga: number;
+  tpm: number;
+  tpa: number;
+  ftm: number;
+  fta: number;
+  entrySource: GameEntrySource;
+  notes?: string;
+}
+
+export interface ExtractedBoxScore {
+  playerNameFound: string | null;
+  gameDate: string | null;
+  opponent: string | null;
+  teamName: string | null;
+  competition: string | null;
+  homeAway: 'Home' | 'Away' | null;
+  result: 'W' | 'L' | null;
+  teamScore: number | null;
+  opponentScore: number | null;
+  minutes: number | null;
+  points: number | null;
+  offRebounds: number | null;
+  defRebounds: number | null;
+  totalRebounds: number | null;
+  assists: number | null;
+  steals: number | null;
+  blocks: number | null;
+  turnovers: number | null;
+  fouls: number | null;
+  fgm: number | null;
+  fga: number | null;
+  tpm: number | null;
+  tpa: number | null;
+  ftm: number | null;
+  fta: number | null;
+  notes: string | null;
+}
+
+export interface StatTotals {
+  points: number;
+  rebounds: number;
+  offRebounds: number;
+  defRebounds: number;
+  assists: number;
+  steals: number;
+  blocks: number;
+  turnovers: number;
+  fouls: number;
+  minutes: number;
+  fgm: number;
+  fga: number;
+  tpm: number;
+  tpa: number;
+  ftm: number;
+  fta: number;
+  doubleDoubles: number;
+  tripleDoubles: number;
+}
+
+export interface StatisticRecord {
+  id: string;
+  careerId: string;
+  ownerId: string;
+  scope: string;
+  seasonId?: string;
+  gamesPlayed: number;
+  gamesStarted?: number;
+  wins?: number;
+  losses?: number;
+  winPct?: number;
+  ppg: number;
+  rpg: number;
+  apg: number;
+  spg?: number;
+  bpg?: number;
+  fgPct?: number;
+  threePct?: number;
+  ftPct?: number;
+  avgEfficiency?: number;
+  totals?: StatTotals;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface XpTransactionRecord {
+  id: string;
+  careerId: string;
+  ownerId: string;
+  gameId?: string;
+  type?: 'initial_bonus' | 'game_award' | 'game_edit_adjustment' | 'game_delete_reversal';
+  amount: number;
+  source: string;
+  notes?: string;
+  createdAt?: unknown;
 }
 
 export interface AttributeRecord {
@@ -195,6 +372,7 @@ export interface AchievementRecord {
   id: string;
   careerId: string;
   ownerId: string;
+  gameId?: string;
   title: string;
   description: string;
   stage: string;
@@ -237,8 +415,12 @@ export interface CareerWorkspaceData {
   career: Career;
   player: PlayerRecord | null;
   currentTeam: TeamRecord | null;
+  teams: TeamRecord[];
   currentSeason: SeasonRecord | null;
+  seasons: SeasonRecord[];
+  games: GameRecord[];
   recentGames: GameRecord[];
+  xpTransactions: XpTransactionRecord[];
   achievements: AchievementRecord[];
   upcomingEvents: CareerEventRecord[];
   attributes: AttributeRecord[];

@@ -1,10 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
   createCareerWithPlayer,
+  createGameEntry,
+  deleteGameEntry,
   listUserCareers,
   loadCareerWorkspace,
   renameCareer,
   setCareerArchived,
+  updateGameEntry,
   updatePlayerBio,
   uploadPlayerPortrait,
 } from '../services/careerService';
@@ -13,6 +16,8 @@ import {
   Career,
   CareerWorkspaceData,
   CreatePlayerInput,
+  GameEntryInput,
+  GameRecord,
   PlayerRecord,
 } from '../types/career';
 import { useAuth } from './AuthContext';
@@ -36,6 +41,9 @@ interface CareerContextValue {
     updates: Partial<PlayerRecord>,
   ) => Promise<void>;
   uploadPortrait: (careerId: string, player: PlayerRecord, file: File) => Promise<string>;
+  logGame: (input: GameEntryInput, preallocatedGameId: string) => Promise<GameRecord>;
+  editGame: (existingGame: GameRecord, input: GameEntryInput) => Promise<GameRecord>;
+  removeGame: (targetGame: GameRecord) => Promise<void>;
 }
 
 const CareerContext = createContext<CareerContextValue | undefined>(undefined);
@@ -183,6 +191,41 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
     [user, fetchCareers, fetchWorkspace],
   );
 
+  const logGame = useCallback(
+    async (input: GameEntryInput, preallocatedGameId: string): Promise<GameRecord> => {
+      if (!user || !workspace) {
+        throw new Error('Select or create a career before logging a game.');
+      }
+      const saved = await createGameEntry(user.uid, workspace, input, preallocatedGameId);
+      await Promise.all([fetchCareers(), fetchWorkspace()]);
+      return saved;
+    },
+    [user, workspace, fetchCareers, fetchWorkspace],
+  );
+
+  const editGame = useCallback(
+    async (existingGame: GameRecord, input: GameEntryInput): Promise<GameRecord> => {
+      if (!user || !workspace) {
+        throw new Error('Select or create a career before editing a game.');
+      }
+      const saved = await updateGameEntry(user.uid, workspace, existingGame, input);
+      await Promise.all([fetchCareers(), fetchWorkspace()]);
+      return saved;
+    },
+    [user, workspace, fetchCareers, fetchWorkspace],
+  );
+
+  const removeGame = useCallback(
+    async (targetGame: GameRecord): Promise<void> => {
+      if (!user || !workspace) {
+        throw new Error('Select or create a career before deleting a game.');
+      }
+      await deleteGameEntry(user.uid, workspace, targetGame);
+      await Promise.all([fetchCareers(), fetchWorkspace()]);
+    },
+    [user, workspace, fetchCareers, fetchWorkspace],
+  );
+
   return (
     <CareerContext.Provider
       value={{
@@ -200,6 +243,9 @@ export function CareerProvider({ children }: { children: React.ReactNode }) {
         archiveCareerSave,
         savePlayerBio,
         uploadPortrait,
+        logGame,
+        editGame,
+        removeGame,
       }}
     >
       {children}

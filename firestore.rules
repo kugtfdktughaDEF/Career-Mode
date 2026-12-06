@@ -112,7 +112,7 @@ service cloud.firestore {
     function isValidCareerStatsSummary(stats) {
       return stats is map &&
         stats.keys().hasAll(['gamesPlayed', 'ppg', 'rpg', 'apg', 'spg', 'bpg', 'fgPct', 'threePct']) &&
-        stats.keys().hasOnly(['gamesPlayed', 'ppg', 'rpg', 'apg', 'spg', 'bpg', 'fgPct', 'threePct']) &&
+        stats.keys().hasOnly(['gamesPlayed', 'ppg', 'rpg', 'apg', 'spg', 'bpg', 'fgPct', 'threePct', 'ftPct', 'wins', 'losses', 'winPct', 'avgEfficiency']) &&
         stats.gamesPlayed is int && stats.gamesPlayed >= 0 && stats.gamesPlayed <= 5000 &&
         stats.ppg is number && stats.ppg >= 0 && stats.ppg <= 150 &&
         stats.rpg is number && stats.rpg >= 0 && stats.rpg <= 60 &&
@@ -120,7 +120,12 @@ service cloud.firestore {
         stats.spg is number && stats.spg >= 0 && stats.spg <= 25 &&
         stats.bpg is number && stats.bpg >= 0 && stats.bpg <= 25 &&
         stats.fgPct is number && stats.fgPct >= 0 && stats.fgPct <= 100 &&
-        stats.threePct is number && stats.threePct >= 0 && stats.threePct <= 100;
+        stats.threePct is number && stats.threePct >= 0 && stats.threePct <= 100 &&
+        (!('ftPct' in stats) || (stats.ftPct is number && stats.ftPct >= 0 && stats.ftPct <= 100)) &&
+        (!('wins' in stats) || (stats.wins is int && stats.wins >= 0 && stats.wins <= 5000)) &&
+        (!('losses' in stats) || (stats.losses is int && stats.losses >= 0 && stats.losses <= 5000)) &&
+        (!('winPct' in stats) || (stats.winPct is number && stats.winPct >= 0 && stats.winPct <= 100)) &&
+        (!('avgEfficiency' in stats) || (stats.avgEfficiency is number && stats.avgEfficiency >= -100 && stats.avgEfficiency <= 250));
     }
 
     function isValidCareer(data) {
@@ -201,8 +206,8 @@ service cloud.firestore {
         isNonEmptyString(data.name, 1, 80) &&
         isValidStage(data.stage) &&
         isOptionalString(data, 'conference', 60) &&
-        data.wins is int && data.wins >= 0 && data.wins <= 200 &&
-        data.losses is int && data.losses >= 0 && data.losses <= 200 &&
+        data.wins is int && data.wins >= 0 && data.wins <= 500 &&
+        data.losses is int && data.losses >= 0 && data.losses <= 500 &&
         data.isCurrent is bool &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -210,7 +215,11 @@ service cloud.firestore {
 
     function isValidSeason(data, careerId) {
       return data.keys().hasAll(['id', 'careerId', 'ownerId', 'label', 'stage', 'teamId', 'teamName', 'isCurrent', 'gamesPlayed', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'careerId', 'ownerId', 'label', 'stage', 'teamId', 'teamName', 'isCurrent', 'gamesPlayed', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'careerId', 'ownerId', 'label', 'stage', 'teamId', 'teamName', 'isCurrent',
+          'gamesPlayed', 'gamesStarted', 'wins', 'losses', 'ppg', 'rpg', 'apg', 'spg', 'bpg',
+          'fgPct', 'threePct', 'ftPct', 'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.id) &&
         data.careerId == careerId &&
         data.ownerId == request.auth.uid &&
@@ -219,47 +228,126 @@ service cloud.firestore {
         isValidId(data.teamId) &&
         isNonEmptyString(data.teamName, 1, 80) &&
         data.isCurrent is bool &&
-        data.gamesPlayed is int && data.gamesPlayed >= 0 && data.gamesPlayed <= 200 &&
+        data.gamesPlayed is int && data.gamesPlayed >= 0 && data.gamesPlayed <= 500 &&
+        (!('gamesStarted' in data) || (data.gamesStarted is int && data.gamesStarted >= 0 && data.gamesStarted <= 500)) &&
+        (!('wins' in data) || (data.wins is int && data.wins >= 0 && data.wins <= 500)) &&
+        (!('losses' in data) || (data.losses is int && data.losses >= 0 && data.losses <= 500)) &&
+        (!('ppg' in data) || (data.ppg is number && data.ppg >= 0 && data.ppg <= 150)) &&
+        (!('rpg' in data) || (data.rpg is number && data.rpg >= 0 && data.rpg <= 60)) &&
+        (!('apg' in data) || (data.apg is number && data.apg >= 0 && data.apg <= 50)) &&
+        (!('spg' in data) || (data.spg is number && data.spg >= 0 && data.spg <= 25)) &&
+        (!('bpg' in data) || (data.bpg is number && data.bpg >= 0 && data.bpg <= 25)) &&
+        (!('fgPct' in data) || (data.fgPct is number && data.fgPct >= 0 && data.fgPct <= 100)) &&
+        (!('threePct' in data) || (data.threePct is number && data.threePct >= 0 && data.threePct <= 100)) &&
+        (!('ftPct' in data) || (data.ftPct is number && data.ftPct >= 0 && data.ftPct <= 100)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
+    function isValidXpBreakdown(bd) {
+      return bd is map &&
+        bd.keys().hasOnly(['base', 'scoring', 'rebounding', 'playmaking', 'defense', 'winBonus', 'milestones', 'records', 'total']) &&
+        (!('total' in bd) || (bd.total is int && bd.total >= 0 && bd.total <= 10000));
+    }
+
+    function isValidGameShots(data) {
+      return (!('fgm' in data) || !('fga' in data) || (data.fgm is int && data.fga is int && data.fgm >= 0 && data.fga >= 0 && data.fgm <= 80 && data.fga <= 100 && data.fgm <= data.fga)) &&
+        (!('tpm' in data) || !('tpa' in data) || (data.tpm is int && data.tpa is int && data.tpm >= 0 && data.tpa >= 0 && data.tpm <= 40 && data.tpa <= 60 && data.tpm <= data.tpa)) &&
+        (!('fgm' in data) || !('tpm' in data) || (data.tpm <= data.fgm)) &&
+        (!('fga' in data) || !('tpa' in data) || (data.tpa <= data.fga)) &&
+        (!('ftm' in data) || !('fta' in data) || (data.ftm is int && data.fta is int && data.ftm >= 0 && data.fta >= 0 && data.ftm <= 50 && data.fta <= 60 && data.ftm <= data.fta));
+    }
+
     function isValidGame(data, careerId) {
       return data.keys().hasAll(['id', 'careerId', 'ownerId', 'seasonId', 'opponent', 'result', 'teamScore', 'opponentScore', 'minutes', 'points', 'rebounds', 'assists', 'xpEarned', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'careerId', 'ownerId', 'seasonId', 'opponent', 'result', 'teamScore', 'opponentScore', 'minutes', 'points', 'rebounds', 'assists', 'steals', 'blocks', 'xpEarned', 'playedAt', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'careerId', 'ownerId', 'playerId', 'seasonId', 'seasonLabel', 'teamId', 'teamName',
+          'competition', 'gameDate', 'homeAway', 'started', 'opponent', 'result', 'teamScore', 'opponentScore',
+          'minutes', 'points', 'offRebounds', 'defRebounds', 'rebounds', 'assists', 'steals', 'blocks',
+          'turnovers', 'fouls', 'fgm', 'fga', 'tpm', 'tpa', 'ftm', 'fta',
+          'fgPct', 'threePct', 'ftPct', 'pointsPerMinute', 'efficiency', 'doubleDouble', 'tripleDouble',
+          'entrySource', 'xpEarned', 'xpBreakdown', 'playedAt', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.id) &&
         data.careerId == careerId &&
         data.ownerId == request.auth.uid &&
+        (!('playerId' in data) || isValidId(data.playerId)) &&
         isValidId(data.seasonId) &&
+        isOptionalString(data, 'seasonLabel', 40) &&
+        (!('teamId' in data) || isValidId(data.teamId)) &&
+        isOptionalString(data, 'teamName', 80) &&
+        isOptionalString(data, 'competition', 40) &&
+        isOptionalString(data, 'gameDate', 20) &&
+        (!('homeAway' in data) || data.homeAway in ['Home', 'Away']) &&
+        (!('started' in data) || data.started is bool) &&
         isNonEmptyString(data.opponent, 1, 80) &&
         data.result in ['W', 'L'] &&
         data.teamScore is int && data.teamScore >= 0 && data.teamScore <= 250 &&
         data.opponentScore is int && data.opponentScore >= 0 && data.opponentScore <= 250 &&
         data.minutes is int && data.minutes >= 0 && data.minutes <= 70 &&
         data.points is int && data.points >= 0 && data.points <= 150 &&
+        (!('offRebounds' in data) || (data.offRebounds is int && data.offRebounds >= 0 && data.offRebounds <= 30)) &&
+        (!('defRebounds' in data) || (data.defRebounds is int && data.defRebounds >= 0 && data.defRebounds <= 40)) &&
         data.rebounds is int && data.rebounds >= 0 && data.rebounds <= 60 &&
+        (!('offRebounds' in data) || !('defRebounds' in data) || data.rebounds == data.offRebounds + data.defRebounds) &&
         data.assists is int && data.assists >= 0 && data.assists <= 50 &&
         (!('steals' in data) || (data.steals is int && data.steals >= 0 && data.steals <= 25)) &&
         (!('blocks' in data) || (data.blocks is int && data.blocks >= 0 && data.blocks <= 25)) &&
+        (!('turnovers' in data) || (data.turnovers is int && data.turnovers >= 0 && data.turnovers <= 25)) &&
+        (!('fouls' in data) || (data.fouls is int && data.fouls >= 0 && data.fouls <= 6)) &&
+        isValidGameShots(data) &&
+        (!('fgPct' in data) || (data.fgPct is number && data.fgPct >= 0 && data.fgPct <= 100)) &&
+        (!('threePct' in data) || (data.threePct is number && data.threePct >= 0 && data.threePct <= 100)) &&
+        (!('ftPct' in data) || (data.ftPct is number && data.ftPct >= 0 && data.ftPct <= 100)) &&
+        (!('pointsPerMinute' in data) || (data.pointsPerMinute is number && data.pointsPerMinute >= 0 && data.pointsPerMinute <= 10)) &&
+        (!('efficiency' in data) || (data.efficiency is number && data.efficiency >= -100 && data.efficiency <= 250)) &&
+        (!('doubleDouble' in data) || data.doubleDouble is bool) &&
+        (!('tripleDouble' in data) || data.tripleDouble is bool) &&
+        (!('entrySource' in data) || data.entrySource in ['manual', 'screenshot']) &&
         data.xpEarned is int && data.xpEarned >= 0 && data.xpEarned <= 100000 &&
+        (!('xpBreakdown' in data) || isValidXpBreakdown(data.xpBreakdown)) &&
         isOptionalString(data, 'playedAt', 40) &&
+        isOptionalString(data, 'notes', 240) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
+    function isValidStatTotals(totals) {
+      return totals is map &&
+        totals.keys().hasOnly([
+          'points', 'rebounds', 'offRebounds', 'defRebounds', 'assists', 'steals', 'blocks',
+          'turnovers', 'fouls', 'minutes', 'fgm', 'fga', 'tpm', 'tpa', 'ftm', 'fta',
+          'doubleDoubles', 'tripleDoubles'
+        ]);
+    }
+
     function isValidStatistic(data, careerId) {
       return data.keys().hasAll(['id', 'careerId', 'ownerId', 'scope', 'gamesPlayed', 'ppg', 'rpg', 'apg', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'careerId', 'ownerId', 'scope', 'gamesPlayed', 'ppg', 'rpg', 'apg', 'fgPct', 'threePct', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'careerId', 'ownerId', 'scope', 'seasonId', 'gamesPlayed', 'gamesStarted',
+          'wins', 'losses', 'winPct', 'ppg', 'rpg', 'apg', 'spg', 'bpg',
+          'fgPct', 'threePct', 'ftPct', 'avgEfficiency', 'totals', 'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.id) &&
         data.careerId == careerId &&
         data.ownerId == request.auth.uid &&
         isNonEmptyString(data.scope, 1, 40) &&
+        (!('seasonId' in data) || isValidId(data.seasonId)) &&
         data.gamesPlayed is int && data.gamesPlayed >= 0 &&
+        (!('gamesStarted' in data) || (data.gamesStarted is int && data.gamesStarted >= 0)) &&
+        (!('wins' in data) || (data.wins is int && data.wins >= 0)) &&
+        (!('losses' in data) || (data.losses is int && data.losses >= 0)) &&
+        (!('winPct' in data) || (data.winPct is number && data.winPct >= 0 && data.winPct <= 100)) &&
         data.ppg is number && data.ppg >= 0 &&
         data.rpg is number && data.rpg >= 0 &&
         data.apg is number && data.apg >= 0 &&
+        (!('spg' in data) || (data.spg is number && data.spg >= 0)) &&
+        (!('bpg' in data) || (data.bpg is number && data.bpg >= 0)) &&
         (!('fgPct' in data) || (data.fgPct is number && data.fgPct >= 0 && data.fgPct <= 100)) &&
         (!('threePct' in data) || (data.threePct is number && data.threePct >= 0 && data.threePct <= 100)) &&
+        (!('ftPct' in data) || (data.ftPct is number && data.ftPct >= 0 && data.ftPct <= 100)) &&
+        (!('avgEfficiency' in data) || (data.avgEfficiency is number && data.avgEfficiency >= -100 && data.avgEfficiency <= 250)) &&
+        (!('totals' in data) || isValidStatTotals(data.totals)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -294,10 +382,12 @@ service cloud.firestore {
 
     function isValidXpTransaction(data, careerId) {
       return data.keys().hasAll(['id', 'careerId', 'ownerId', 'amount', 'source', 'createdAt']) &&
-        data.keys().hasOnly(['id', 'careerId', 'ownerId', 'amount', 'source', 'notes', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'careerId', 'ownerId', 'gameId', 'type', 'amount', 'source', 'notes', 'createdAt']) &&
         isValidId(data.id) &&
         data.careerId == careerId &&
         data.ownerId == request.auth.uid &&
+        (!('gameId' in data) || isValidId(data.gameId)) &&
+        (!('type' in data) || data.type in ['initial_bonus', 'game_award', 'game_edit_adjustment', 'game_delete_reversal']) &&
         data.amount is int && data.amount >= -1000000 && data.amount <= 1000000 &&
         isNonEmptyString(data.source, 1, 80) &&
         isOptionalString(data, 'notes', 200) &&
@@ -306,10 +396,11 @@ service cloud.firestore {
 
     function isValidAchievement(data, careerId) {
       return data.keys().hasAll(['id', 'careerId', 'ownerId', 'title', 'description', 'stage', 'createdAt']) &&
-        data.keys().hasOnly(['id', 'careerId', 'ownerId', 'title', 'description', 'stage', 'unlockedAtLabel', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'careerId', 'ownerId', 'gameId', 'title', 'description', 'stage', 'unlockedAtLabel', 'createdAt']) &&
         isValidId(data.id) &&
         data.careerId == careerId &&
         data.ownerId == request.auth.uid &&
+        (!('gameId' in data) || isValidId(data.gameId)) &&
         isNonEmptyString(data.title, 1, 80) &&
         isNonEmptyString(data.description, 1, 200) &&
         isNonEmptyString(data.stage, 1, 40) &&
@@ -492,7 +583,10 @@ service cloud.firestore {
         allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
         allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(seasonId) && isValidSeason(incoming(), careerId) && incoming().id == seasonId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isCareerOwnerAfter(careerId);
         allow update: if isVerifiedUser() && isValidId(careerId) && isValidId(seasonId) && existing().ownerId == request.auth.uid && isValidSeason(incoming(), careerId) && incoming().id == existing().id && incoming().careerId == existing().careerId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isCareerOwner(careerId) && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['isCurrent', 'gamesPlayed', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'isCurrent', 'gamesPlayed', 'gamesStarted', 'wins', 'losses',
+            'ppg', 'rpg', 'apg', 'spg', 'bpg', 'fgPct', 'threePct', 'ftPct', 'updatedAt'
+          ])
         );
         allow delete: if isVerifiedUser() && isValidId(careerId) && isValidId(seasonId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
       }
@@ -502,7 +596,15 @@ service cloud.firestore {
         allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
         allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(gameId) && isValidGame(incoming(), careerId) && incoming().id == gameId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isCareerOwnerAfter(careerId);
         allow update: if isVerifiedUser() && isValidId(careerId) && isValidId(gameId) && existing().ownerId == request.auth.uid && isValidGame(incoming(), careerId) && incoming().id == existing().id && incoming().careerId == existing().careerId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isCareerOwner(careerId) && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['points', 'rebounds', 'assists', 'steals', 'blocks', 'minutes', 'teamScore', 'opponentScore', 'result', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'seasonId', 'seasonLabel', 'teamId', 'teamName', 'competition', 'gameDate',
+            'homeAway', 'started', 'opponent', 'result', 'teamScore', 'opponentScore',
+            'minutes', 'points', 'offRebounds', 'defRebounds', 'rebounds', 'assists',
+            'steals', 'blocks', 'turnovers', 'fouls', 'fgm', 'fga', 'tpm', 'tpa',
+            'ftm', 'fta', 'fgPct', 'threePct', 'ftPct', 'pointsPerMinute',
+            'efficiency', 'doubleDouble', 'tripleDouble', 'xpEarned', 'xpBreakdown',
+            'playedAt', 'notes', 'updatedAt'
+          ])
         );
         allow delete: if isVerifiedUser() && isValidId(careerId) && isValidId(gameId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
       }
@@ -512,7 +614,11 @@ service cloud.firestore {
         allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
         allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(statId) && isValidStatistic(incoming(), careerId) && incoming().id == statId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isCareerOwnerAfter(careerId);
         allow update: if isVerifiedUser() && isValidId(careerId) && isValidId(statId) && existing().ownerId == request.auth.uid && isValidStatistic(incoming(), careerId) && incoming().id == existing().id && incoming().careerId == existing().careerId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isCareerOwner(careerId) && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['gamesPlayed', 'ppg', 'rpg', 'apg', 'fgPct', 'threePct', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'gamesPlayed', 'gamesStarted', 'wins', 'losses', 'winPct',
+            'ppg', 'rpg', 'apg', 'spg', 'bpg', 'fgPct', 'threePct', 'ftPct',
+            'avgEfficiency', 'totals', 'updatedAt'
+          ])
         );
         allow delete: if isVerifiedUser() && isValidId(careerId) && isValidId(statId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
       }

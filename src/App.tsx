@@ -9,9 +9,12 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppShell } from './components/layout/AppShell';
 import { CreatePlayerPage } from './components/pages/CreatePlayerPage';
 import { DashboardPage } from './components/pages/DashboardPage';
+import { GameCenterPage } from './components/pages/GameCenterPage';
+import { GameDetailsPage } from './components/pages/GameDetailsPage';
 import { MyCareersPage } from './components/pages/MyCareersPage';
 import { ProfilePage } from './components/pages/ProfilePage';
 import { SettingsPage } from './components/pages/SettingsPage';
+import { StatisticsPage } from './components/pages/StatisticsPage';
 import { RoadmapPlaceholder } from './components/ui/RoadmapPlaceholder';
 import { getNavItem } from './constants/navigation';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -21,6 +24,17 @@ import { NavSectionId } from './types/career';
 function CareerModeRouter() {
   const { user, authReady } = useAuth();
   const [activeNav, setActiveNav] = useState<NavSectionId>('dashboard');
+  const [selectedGameId, setSelectedGameId] = useState<string | null>(null);
+
+  const handleNavigate = (id: NavSectionId) => {
+    setSelectedGameId(null);
+    setActiveNav(id);
+  };
+
+  const handleSelectGame = (gameId: string) => {
+    setSelectedGameId(gameId);
+    setActiveNav('play');
+  };
 
   if (!authReady) {
     return (
@@ -42,25 +56,37 @@ function CareerModeRouter() {
   const renderContent = () => {
     switch (activeNav) {
       case 'dashboard':
-        return <DashboardPage onNavigate={setActiveNav} />;
+        return <DashboardPage onNavigate={handleNavigate} onSelectGame={handleSelectGame} />;
       case 'my-careers':
-        return <MyCareersPage onNavigate={setActiveNav} />;
+        return <MyCareersPage onNavigate={handleNavigate} />;
       case 'create-player':
-        return <CreatePlayerPage onNavigate={setActiveNav} />;
+        return <CreatePlayerPage onNavigate={handleNavigate} />;
+      case 'play':
+        if (selectedGameId) {
+          return (
+            <GameDetailsPage
+              gameId={selectedGameId}
+              onBack={() => setSelectedGameId(null)}
+            />
+          );
+        }
+        return <GameCenterPage onNavigate={handleNavigate} onSelectGame={handleSelectGame} />;
+      case 'statistics':
+        return <StatisticsPage onNavigate={handleNavigate} onSelectGame={handleSelectGame} />;
       case 'profile':
-        return <ProfilePage onNavigate={setActiveNav} />;
+        return <ProfilePage onNavigate={handleNavigate} />;
       case 'settings':
         return <SettingsPage />;
       default: {
         const navItem = getNavItem(activeNav);
-        return <RoadmapPlaceholder item={navItem} onNavigate={setActiveNav} />;
+        return <RoadmapPlaceholder item={navItem} onNavigate={handleNavigate} />;
       }
     }
   };
 
   return (
     <CareerProvider>
-      <AppShell activeNav={activeNav} onNavigate={setActiveNav}>
+      <AppShell activeNav={activeNav} onNavigate={handleNavigate}>
         {renderContent()}
       </AppShell>
     </CareerProvider>

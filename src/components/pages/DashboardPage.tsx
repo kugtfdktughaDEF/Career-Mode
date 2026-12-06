@@ -8,22 +8,34 @@ import {
   TrendingUp,
   UserCog,
 } from 'lucide-react';
+import { useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useCareer } from '../../context/CareerContext';
 import { NavSectionId } from '../../types/career';
 import { STAGE_ORDER } from '../../utils/careerHelpers';
+import { computeAggregateStats } from '../../utils/statisticsEngine';
 import { PlayerPortrait } from '../ui/PlayerPortrait';
 
 interface DashboardPageProps {
   onNavigate: (id: NavSectionId) => void;
+  onSelectGame: (gameId: string) => void;
 }
 
-export function DashboardPage({ onNavigate }: DashboardPageProps) {
+export function DashboardPage({ onNavigate, onSelectGame }: DashboardPageProps) {
   const { userProfile } = useAuth();
   const { careers, workspace, loadingCareers, loadingWorkspace, error } = useCareer();
 
   const archivedCount = careers.filter((c) => c.archived).length;
   const firstNameDisplay = (userProfile?.displayName || 'Coach').split(' ')[0];
+
+  const currentSeasonStats = useMemo(() => {
+    if (!workspace) return null;
+    const seasonId = workspace.currentSeason?.id;
+    const seasonGames = seasonId
+      ? workspace.games.filter((g) => g.seasonId === seasonId)
+      : workspace.games;
+    return computeAggregateStats(seasonGames);
+  }, [workspace]);
 
   if (loadingCareers || (loadingWorkspace && !workspace)) {
     return (
@@ -59,7 +71,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                   Build your first basketball career from prep prospect to pro.
                 </h1>
                 <p className="text-sm text-[#9499A6] leading-relaxed max-w-xl">
-                  Create a custom player with real physical measurables, position archetype, and starting stage. Play games in NBA 2K using Player Lock and manage every season, milestone, and milestone projection from one command center.
+                  Create a custom player with real physical measurables, position archetype, and starting stage. Play games in NBA 2K using Player Lock and manage every season, milestone, and projection from one command center.
                 </p>
               </div>
 
@@ -117,7 +129,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
               Game-by-Game Persistence
             </h2>
             <p className="text-xs text-[#9499A6] leading-relaxed">
-              Designed to log NBA 2K Player Lock box scores, earn XP, and track authentic shooting and efficiency splits.
+              Log NBA 2K Player Lock box scores manually or from screenshots, earn XP, and track authentic shooting and efficiency splits.
             </p>
           </div>
           <div className="bg-[#181A1F] border border-white/10 rounded-lg p-5 space-y-2">
@@ -134,7 +146,8 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
     );
   }
 
-  const { career, currentTeam, recentGames, achievements, upcomingEvents } = workspace;
+  const { career, currentTeam, currentSeason, games, recentGames, achievements, upcomingEvents } =
+    workspace;
   const { playerSummary: p, careerStatsSummary: s } = career;
   const fullName = `${p.firstName} ${p.lastName}`;
   const xpPercent = Math.min(
@@ -142,6 +155,19 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
     Math.round((career.progressionXpIntoLevel / Math.max(1, career.progressionXpForNextLevel)) * 100),
   );
   const currentStageIndex = STAGE_ORDER.indexOf(career.currentStage);
+  const latestGame = recentGames[0] || null;
+  const seasonAvg = currentSeasonStats || {
+    gamesPlayed: s.gamesPlayed,
+    ppg: s.ppg,
+    rpg: s.rpg,
+    apg: s.apg,
+    spg: s.spg,
+    bpg: s.bpg,
+    fgPct: s.fgPct,
+    threePct: s.threePct,
+    wins: s.wins ?? 0,
+    losses: s.losses ?? 0,
+  };
 
   return (
     <div className="space-y-6">
@@ -179,7 +205,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
             className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-[#FF5A1F] hover:bg-[#FF6E38] text-white rounded-md transition-colors whitespace-nowrap"
           >
             <Play className="w-3.5 h-3.5" />
-            Play Module
+            Game Center
           </button>
         </div>
       </div>
@@ -236,7 +262,8 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
             <div className="flex items-center justify-between text-xs">
               <span className="text-[#9499A6]">Career Pathway</span>
               <span className="font-mono-tabular text-[#F5F6F8]">
-                {currentTeam ? `${currentTeam.wins}-${currentTeam.losses} Record` : 'Active Roster'}
+                {currentTeam ? `${currentTeam.wins}-${currentTeam.losses} Team Record` : 'Active Roster'} ·{' '}
+                {games.length} Career {games.length === 1 ? 'Game' : 'Games'}
               </span>
             </div>
             <div className="grid grid-cols-4 gap-2">
@@ -314,10 +341,10 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
               <span className="text-[11px] text-[#696F7D]">{xpPercent}% to next level</span>
               <button
                 type="button"
-                onClick={() => onNavigate('development')}
+                onClick={() => onNavigate('statistics')}
                 className="text-xs font-medium text-[#FF5A1F] hover:text-[#FF6E38] inline-flex items-center gap-1"
               >
-                Development
+                XP Ledger
                 <ArrowRight className="w-3 h-3" />
               </button>
             </div>
@@ -325,65 +352,135 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
         </div>
       </div>
 
-      {/* Career Statistics Summary Strip */}
-      <div className="bg-[#181A1F] border border-white/10 rounded-lg p-5">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="font-display text-sm font-semibold text-white">
-            Career Statistics Summary
-          </h2>
-          <button
-            type="button"
-            onClick={() => onNavigate('statistics')}
-            className="text-xs text-[#9499A6] hover:text-white inline-flex items-center gap-1"
-          >
-            Full Splits
-            <ArrowRight className="w-3 h-3" />
-          </button>
+      {/* Current Season Averages & Latest Game Result */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-8 bg-[#181A1F] border border-white/10 rounded-lg p-5">
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <h2 className="font-display text-sm font-semibold text-white">
+                Current Season Averages
+              </h2>
+              <p className="text-[11px] text-[#696F7D]">
+                {currentSeason?.label || career.currentSeasonLabel} · {seasonAvg.wins}-{seasonAvg.losses} Record ·{' '}
+                {s.gamesPlayed} Career GP
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('statistics')}
+              className="text-xs text-[#9499A6] hover:text-white inline-flex items-center gap-1"
+            >
+              Full Splits
+              <ArrowRight className="w-3 h-3" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-4 sm:grid-cols-8 gap-4 pt-3 border-t border-white/[0.06]">
+            {[
+              { label: 'GP', value: seasonAvg.gamesPlayed.toString() },
+              { label: 'PPG', value: seasonAvg.ppg.toFixed(1) },
+              { label: 'RPG', value: seasonAvg.rpg.toFixed(1) },
+              { label: 'APG', value: seasonAvg.apg.toFixed(1) },
+              { label: 'SPG', value: seasonAvg.spg.toFixed(1) },
+              { label: 'BPG', value: seasonAvg.bpg.toFixed(1) },
+              { label: 'FG%', value: `${seasonAvg.fgPct.toFixed(1)}%` },
+              { label: '3P%', value: `${seasonAvg.threePct.toFixed(1)}%` },
+            ].map((stat) => (
+              <div key={stat.label} className="space-y-1">
+                <div className="text-[11px] text-[#696F7D]">{stat.label}</div>
+                <div className="font-mono-tabular text-lg font-semibold text-white">
+                  {stat.value}
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
 
-        <div className="grid grid-cols-4 sm:grid-cols-8 gap-4 pt-2 border-t border-white/[0.06]">
-          {[
-            { label: 'GP', value: s.gamesPlayed.toString() },
-            { label: 'PPG', value: s.ppg.toFixed(1) },
-            { label: 'RPG', value: s.rpg.toFixed(1) },
-            { label: 'APG', value: s.apg.toFixed(1) },
-            { label: 'SPG', value: s.spg.toFixed(1) },
-            { label: 'BPG', value: s.bpg.toFixed(1) },
-            { label: 'FG%', value: `${s.fgPct.toFixed(1)}%` },
-            { label: '3P%', value: `${s.threePct.toFixed(1)}%` },
-          ].map((stat) => (
-            <div key={stat.label} className="space-y-1">
-              <div className="text-[11px] text-[#696F7D]">{stat.label}</div>
-              <div className="font-mono-tabular text-lg font-semibold text-white">
-                {stat.value}
+        {/* Latest Game Result Card */}
+        <div className="lg:col-span-4 bg-[#181A1F] border border-white/10 rounded-lg p-5 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <h2 className="font-display text-sm font-semibold text-white">Latest Game Result</h2>
+            <span className="text-[11px] text-[#696F7D]">
+              {latestGame?.gameDate || 'No Games Yet'}
+            </span>
+          </div>
+
+          {latestGame ? (
+            <button
+              type="button"
+              onClick={() => onSelectGame(latestGame.id)}
+              className="mt-3 text-left group space-y-2 bg-[#121316] border border-white/[0.06] hover:border-[#FF5A1F]/40 rounded-md p-3.5 transition-colors"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-white group-hover:text-[#FF5A1F] truncate">
+                  {latestGame.homeAway === 'Away' ? '@' : 'vs'} {latestGame.opponent}
+                </span>
+                <span className="font-mono-tabular text-xs font-semibold shrink-0">
+                  <span
+                    className={
+                      latestGame.result === 'W' ? 'text-emerald-400' : 'text-red-400'
+                    }
+                  >
+                    {latestGame.result}
+                  </span>{' '}
+                  <span className="text-white">
+                    {latestGame.teamScore}-{latestGame.opponentScore}
+                  </span>
+                </span>
               </div>
+              <div className="flex items-center justify-between text-xs font-mono-tabular text-[#9499A6]">
+                <span>
+                  {latestGame.points} PTS · {latestGame.rebounds} REB · {latestGame.assists} AST
+                </span>
+                <span className="text-[#FF5A1F]">+{latestGame.xpEarned} XP</span>
+              </div>
+            </button>
+          ) : (
+            <div className="mt-3 bg-[#121316] border border-white/[0.06] rounded-md p-3.5 flex items-center justify-between gap-3">
+              <span className="text-xs text-[#9499A6]">Log your first matchup</span>
+              <button
+                type="button"
+                onClick={() => onNavigate('play')}
+                className="text-xs font-medium text-[#FF5A1F] hover:text-[#FF6E38]"
+              >
+                Log Game
+              </button>
             </div>
-          ))}
+          )}
         </div>
       </div>
 
-      {/* Bottom Grid: Recent Games, Upcoming Events, Latest Achievements */}
+      {/* Bottom Grid: Last 5 Performances, Upcoming Events, Latest Achievements */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Recent Games */}
+        {/* Recent Games (Last 5) */}
         <div className="lg:col-span-7 bg-[#181A1F] border border-white/10 rounded-lg p-5 flex flex-col">
           <div className="flex items-center justify-between pb-4 border-b border-white/[0.08]">
-            <h2 className="font-display text-sm font-semibold text-white">Recent Games</h2>
-            <span className="text-xs text-[#696F7D]">Player Lock Log</span>
+            <h2 className="font-display text-sm font-semibold text-white">
+              Last 5 Game Performances
+            </h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('play')}
+              className="text-xs font-medium text-[#FF5A1F] hover:text-[#FF6E38] inline-flex items-center gap-1"
+            >
+              Open Game Center
+              <ArrowRight className="w-3 h-3" />
+            </button>
           </div>
 
           {recentGames.length === 0 ? (
             <div className="py-10 text-center space-y-2.5 flex-1 flex flex-col items-center justify-center">
               <p className="text-sm font-medium text-white">No games recorded yet</p>
               <p className="text-xs text-[#9499A6] max-w-sm leading-relaxed">
-                Box scores from your NBA 2K Player Lock matchups will appear here once game logging is released in Phase 2.
+                Log your NBA 2K Player Lock box scores manually or import a screenshot in Game Center to start earning XP and tracking averages.
               </p>
               <button
                 type="button"
                 onClick={() => onNavigate('play')}
-                className="mt-2 text-xs font-medium text-[#FF5A1F] hover:text-[#FF6E38] inline-flex items-center gap-1"
+                className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#FF5A1F] hover:bg-[#FF6E38] text-white rounded-md transition-colors"
               >
-                Preview Play Roadmap
-                <ArrowRight className="w-3 h-3" />
+                <Play className="w-3.5 h-3.5" />
+                Log First Game
               </button>
             </div>
           ) : (
@@ -397,23 +494,31 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                     <th className="py-2.5 font-medium text-right">PTS</th>
                     <th className="py-2.5 font-medium text-right">REB</th>
                     <th className="py-2.5 font-medium text-right">AST</th>
+                    <th className="py-2.5 font-medium text-right">EFF</th>
                     <th className="py-2.5 font-medium text-right">XP</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {recentGames.map((g) => (
+                  {recentGames.slice(0, 5).map((g) => (
                     <tr
                       key={g.id}
-                      className="border-b border-white/[0.05] last:border-b-0 hover:bg-white/[0.02]"
+                      onClick={() => onSelectGame(g.id)}
+                      className="border-b border-white/[0.05] last:border-b-0 hover:bg-white/[0.03] cursor-pointer transition-colors"
                     >
-                      <td className="py-2.5 text-white font-medium">{g.opponent}</td>
+                      <td className="py-2.5 text-white font-medium">
+                        {g.homeAway === 'Away' ? '@' : 'vs'} {g.opponent}
+                      </td>
                       <td className="py-2.5 font-mono-tabular text-[#9499A6]">
-                        {g.result} {g.teamScore}-{g.opponentScore}
+                        <span className={g.result === 'W' ? 'text-emerald-400' : 'text-red-400'}>
+                          {g.result}
+                        </span>{' '}
+                        {g.teamScore}-{g.opponentScore}
                       </td>
                       <td className="py-2.5 font-mono-tabular text-right text-[#9499A6]">{g.minutes}</td>
                       <td className="py-2.5 font-mono-tabular text-right text-white font-semibold">{g.points}</td>
                       <td className="py-2.5 font-mono-tabular text-right text-[#9499A6]">{g.rebounds}</td>
                       <td className="py-2.5 font-mono-tabular text-right text-[#9499A6]">{g.assists}</td>
+                      <td className="py-2.5 font-mono-tabular text-right text-[#9499A6]">{g.efficiency ?? 0}</td>
                       <td className="py-2.5 font-mono-tabular text-right text-[#FF5A1F]">+{g.xpEarned}</td>
                     </tr>
                   ))}
@@ -466,7 +571,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
               </p>
             ) : (
               <div className="divide-y divide-white/[0.06]">
-                {achievements.map((ach) => (
+                {achievements.slice(0, 4).map((ach) => (
                   <div key={ach.id} className="py-3 space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-medium text-white">{ach.title}</span>
