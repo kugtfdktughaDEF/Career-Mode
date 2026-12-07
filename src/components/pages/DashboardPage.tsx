@@ -5,6 +5,7 @@ import {
   FolderKanban,
   Play,
   Plus,
+  Sliders,
   TrendingUp,
   UserCog,
 } from 'lucide-react';
@@ -193,6 +194,14 @@ export function DashboardPage({ onNavigate, onSelectGame }: DashboardPageProps) 
           </button>
           <button
             type="button"
+            onClick={() => onNavigate('development')}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-[#181A1F] hover:bg-[#1F2229] text-[#F5F6F8] border border-white/10 rounded-md transition-colors whitespace-nowrap"
+          >
+            <Sliders className="w-3.5 h-3.5 text-[#FF5A1F]" />
+            Development ({career.progressionPoints ?? 0} pts)
+          </button>
+          <button
+            type="button"
             onClick={() => onNavigate('my-careers')}
             className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-[#181A1F] hover:bg-[#1F2229] text-[#F5F6F8] border border-white/10 rounded-md transition-colors whitespace-nowrap"
           >
@@ -249,11 +258,22 @@ export function DashboardPage({ onNavigate, onSelectGame }: DashboardPageProps) 
 
             <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center gap-1 pt-3 sm:pt-0 border-t sm:border-t-0 border-white/[0.08] shrink-0">
               <span className="text-[11px] uppercase tracking-wider text-[#696F7D]">
-                Overall Rating
+                Overall / Potential
               </span>
-              <span className="font-mono-tabular text-3xl sm:text-4xl font-bold text-white leading-none">
-                {career.overallRating}
-              </span>
+              <div className="flex items-baseline gap-2">
+                <span className="font-mono-tabular text-3xl sm:text-4xl font-bold text-white leading-none">
+                  {career.overallRating}
+                </span>
+                <span className="font-mono-tabular text-sm font-semibold text-[#FF5A1F]">
+                  / {career.potentialOvr ?? career.overallRating}
+                </span>
+              </div>
+              {career.previousOvr !== undefined && career.overallRating !== career.previousOvr && (
+                <span className="text-[11px] font-mono-tabular text-emerald-400">
+                  {career.overallRating > career.previousOvr ? '+' : ''}
+                  {career.overallRating - career.previousOvr} vs prev
+                </span>
+              )}
             </div>
           </div>
 
@@ -307,17 +327,23 @@ export function DashboardPage({ onNavigate, onSelectGame }: DashboardPageProps) 
               <TrendingUp className="w-4 h-4 text-[#FF5A1F]" />
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-3 gap-3">
               <div>
                 <div className="text-[11px] text-[#696F7D]">XP Balance</div>
-                <div className="font-mono-tabular text-2xl font-semibold text-white mt-0.5">
+                <div className="font-mono-tabular text-xl font-semibold text-white mt-0.5">
                   {career.xpBalance.toLocaleString()}
                 </div>
               </div>
               <div>
                 <div className="text-[11px] text-[#696F7D]">Career Level</div>
-                <div className="font-mono-tabular text-2xl font-semibold text-white mt-0.5">
+                <div className="font-mono-tabular text-xl font-semibold text-white mt-0.5">
                   LVL {career.progressionLevel}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[#696F7D]">Dev Points</div>
+                <div className="font-mono-tabular text-xl font-semibold text-[#FF5A1F] mt-0.5">
+                  {career.progressionPoints ?? 0}
                 </div>
               </div>
             </div>
@@ -338,7 +364,14 @@ export function DashboardPage({ onNavigate, onSelectGame }: DashboardPageProps) 
               />
             </div>
             <div className="flex items-center justify-between pt-1">
-              <span className="text-[11px] text-[#696F7D]">{xpPercent}% to next level</span>
+              <button
+                type="button"
+                onClick={() => onNavigate('development')}
+                className="text-xs font-medium text-white hover:text-[#FF5A1F] inline-flex items-center gap-1"
+              >
+                Develop Player
+                <ArrowRight className="w-3 h-3" />
+              </button>
               <button
                 type="button"
                 onClick={() => onNavigate('statistics')}

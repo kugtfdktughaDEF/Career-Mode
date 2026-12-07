@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { CheckCircle2, ShieldAlert } from 'lucide-react';
 import { useCareer } from '../../context/CareerContext';
 import {
+  AttributeRecord,
   CareerStage,
   CreatePlayerInput,
+  DevelopmentProfile,
   DominantHand,
   NavSectionId,
   Position,
@@ -17,10 +19,15 @@ import {
   SECONDARY_POSITIONS,
   STAGE_DEFAULTS,
   STAGE_ORDER,
-  STARTER_ATTRIBUTE_SLOTS,
   validateCreatePlayerInput,
   WINGSPAN_OPTIONS,
 } from '../../utils/careerHelpers';
+import { resolveArchetypeDefinition } from '../../utils/archetypeEngine';
+import {
+  buildAttributeSeedMap,
+  DEVELOPMENT_PROFILE_LIST,
+} from '../../utils/developmentEngine';
+import { computeWeightedOvrFromMap } from '../../utils/overallEngine';
 import { PlayerPortrait } from '../ui/PlayerPortrait';
 
 interface CreatePlayerPageProps {
@@ -43,17 +50,43 @@ const INITIAL_FORM: CreatePlayerInput = {
   highSchool: 'Oakridge Prep',
   archetype: ARCHETYPE_OPTIONS.PG[0],
   startingStage: 'High School',
+  developmentProfile: 'normal_developer',
 };
 
 export function CreatePlayerPage({ onNavigate }: CreatePlayerPageProps) {
   const { createCareer } = useCareer();
   const [form, setForm] = useState<CreatePlayerInput>(INITIAL_FORM);
+  const [jerseyInput, setJerseyInput] = useState<string>(String(INITIAL_FORM.jerseyNumber));
+  const [weightInput, setWeightInput] = useState<string>(String(INITIAL_FORM.weight));
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const availableArchetypes = ARCHETYPE_OPTIONS[form.position];
   const stageDefaults = STAGE_DEFAULTS[form.startingStage];
+
+  const previewBuild = useMemo(() => {
+    const devProfile = form.developmentProfile || 'normal_developer';
+    const seeds = buildAttributeSeedMap({
+      position: form.position,
+      archetypeName: form.archetype,
+      startingStage: form.startingStage,
+      developmentProfile: devProfile,
+    });
+    const curMap = Object.fromEntries(seeds.map((s) => [s.key, s.currentValue])) as Record<
+      AttributeRecord['key'] & string,
+      number
+    >;
+    const potMap = Object.fromEntries(seeds.map((s) => [s.key, s.potentialValue])) as Record<
+      AttributeRecord['key'] & string,
+      number
+    >;
+    const ovr = computeWeightedOvrFromMap(curMap, form.position, form.archetype);
+    const potOvr = Math.max(ovr, computeWeightedOvrFromMap(potMap, form.position, form.archetype));
+    const archDef = resolveArchetypeDefinition(form.archetype, form.position);
+    const keySeeds = seeds.filter((s) => archDef.recommendedAttributes.includes(s.key));
+    return { ovr, potOvr, archDef, keySeeds: keySeeds.slice(0, 6) };
+  }, [form.position, form.archetype, form.startingStage, form.developmentProfile]);
 
   const handlePositionChange = (pos: Position) => {
     const nextArchetypes = ARCHETYPE_OPTIONS[pos];
@@ -179,10 +212,13 @@ export function CreatePlayerPage({ onNavigate }: CreatePlayerPageProps) {
                   type="number"
                   min={0}
                   max={99}
-                  value={form.jerseyNumber}
-                  onChange={(e) =>
-                    setForm({ ...form, jerseyNumber: parseInt(e.target.value || '0', 10) })
-                  }
+                  value={jerseyInput}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setJerseyInput(raw);
+                    const parsed = raw.trim() === '' ? NaN : Number(raw);
+                    setForm({ ...form, jerseyNumber: Number.isInteger(parsed) ? parsed : NaN });
+                  }}
                   className="w-full bg-[#121316] border border-white/10 rounded-md px-3 py-2 text-sm font-mono-tabular text-white focus:outline-none focus:ring-2 focus:ring-[#FF5A1F]"
                 />
                 {fieldErrors.jerseyNumber && (
@@ -384,10 +420,13 @@ export function CreatePlayerPage({ onNavigate }: CreatePlayerPageProps) {
                   type="number"
                   min={120}
                   max={400}
-                  value={form.weight}
-                  onChange={(e) =>
-                    setForm({ ...form, weight: parseInt(e.target.value || '195', 10) })
-                  }
+                  value={weightInput}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setWeightInput(raw);
+                    const parsed = raw.trim() === '' ? NaN : Number(raw);
+                    setForm({ ...form, weight: Number.isInteger(parsed) ? parsed : NaN });
+                  }}
                   className="w-full bg-[#121316] border border-white/10 rounded-md px-3 py-2 text-sm font-mono-tabular text-white focus:outline-none focus:ring-2 focus:ring-[#FF5A1F]"
                 />
                 {fieldErrors.weight && (
@@ -435,10 +474,10 @@ export function CreatePlayerPage({ onNavigate }: CreatePlayerPageProps) {
             </div>
           </div>
 
-          {/* Section 4: Career Starting Stage */}
+          {/* Section 4: Career Starting Stage & Development Profile */}
           <div className="space-y-4">
             <h2 className="font-display text-sm font-semibold text-white pb-2 border-b border-white/[0.08]">
-              04. Career Starting Stage
+              04. Starting Stage & Development Profile
             </h2>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -458,11 +497,41 @@ export function CreatePlayerPage({ onNavigate }: CreatePlayerPageProps) {
                   >
                     <div className="font-display text-sm font-semibold">{stage}</div>
                     <div className="text-[11px] font-mono-tabular text-[#9499A6] mt-1">
-                      Base OVR {cfg.startingOverall}
+                      Tier Base ~{cfg.startingOverall} OVR
                     </div>
                   </button>
                 );
               })}
+            </div>
+
+            <div className="space-y-2 pt-2">
+              <label className="block text-xs text-[#9499A6]" htmlFor="developmentProfile">
+                Development Trajectory Profile
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {DEVELOPMENT_PROFILE_LIST.filter((p) => p.id !== 'custom').map((prof) => {
+                  const active = (form.developmentProfile || 'normal_developer') === prof.id;
+                  return (
+                    <button
+                      key={prof.id}
+                      type="button"
+                      onClick={() =>
+                        setForm({ ...form, developmentProfile: prof.id as DevelopmentProfile })
+                      }
+                      className={`p-3 rounded-md border text-left transition-colors ${
+                        active
+                          ? 'bg-[#FF5A1F]/15 border-[#FF5A1F] text-white'
+                          : 'bg-[#121316] border-white/10 text-[#9499A6] hover:text-white'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold text-white">{prof.label}</div>
+                      <div className="text-[11px] text-[#9499A6] mt-1 leading-snug">
+                        {prof.description}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
@@ -508,9 +577,12 @@ export function CreatePlayerPage({ onNavigate }: CreatePlayerPageProps) {
                 size="lg"
               />
               <div className="text-right">
-                <div className="text-[11px] text-[#696F7D]">Starting OVR</div>
-                <div className="font-mono-tabular text-3xl font-bold text-white leading-none">
-                  {stageDefaults.startingOverall}
+                <div className="text-[11px] text-[#696F7D]">Starting / Potential</div>
+                <div className="font-mono-tabular text-2xl font-bold text-white leading-none mt-1">
+                  {previewBuild.ovr}{' '}
+                  <span className="text-sm font-medium text-[#FF5A1F]">
+                    / {previewBuild.potOvr}
+                  </span>
                 </div>
               </div>
             </div>
@@ -523,6 +595,9 @@ export function CreatePlayerPage({ onNavigate }: CreatePlayerPageProps) {
                 {form.position}
                 {form.secondaryPosition !== 'None' ? ` / ${form.secondaryPosition}` : ''} ·{' '}
                 {form.archetype}
+              </p>
+              <p className="text-[11px] text-[#696F7D] mt-1.5 leading-relaxed">
+                {previewBuild.archDef.summary}
               </p>
             </div>
 
@@ -560,15 +635,17 @@ export function CreatePlayerPage({ onNavigate }: CreatePlayerPageProps) {
             </div>
 
             <div className="pt-3 border-t border-white/[0.08] space-y-2">
-              <div className="text-[11px] text-[#696F7D]">
-                Prepared Attribute Architecture
+              <div className="flex items-center justify-between text-[11px] text-[#696F7D]">
+                <span>Key Archetype Ratings</span>
+                <span>CUR / POT</span>
               </div>
-              <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
-                {STARTER_ATTRIBUTE_SLOTS.map((slot) => (
-                  <div key={slot.key} className="flex items-center justify-between">
-                    <span className="text-[#9499A6] truncate">{slot.label}</span>
+              <div className="grid grid-cols-1 gap-1.5 text-xs">
+                {previewBuild.keySeeds.map((seed) => (
+                  <div key={seed.key} className="flex items-center justify-between">
+                    <span className="text-[#9499A6] truncate">{seed.label}</span>
                     <span className="font-mono-tabular text-white">
-                      {Math.max(40, Math.min(90, stageDefaults.startingOverall + slot.offset))}
+                      {seed.currentValue}{' '}
+                      <span className="text-[#696F7D]">/ {seed.potentialValue}</span>
                     </span>
                   </div>
                 ))}

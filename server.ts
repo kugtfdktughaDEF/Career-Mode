@@ -6,6 +6,35 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
+import {
+  ATTRIBUTE_META_MAP,
+  clampAttributeRating,
+  validateAttributeBounds,
+} from './src/utils/attributeEngine';
+import {
+  DEVELOPMENT_PROFILES,
+  deriveDevelopmentStage,
+  getAttributeUpgradeCost,
+  getEffectiveDevelopmentMultiplier,
+} from './src/utils/developmentEngine';
+import {
+  calculateOverallRating,
+  calculatePotentialOverallRating,
+} from './src/utils/overallEngine';
+import {
+  canRunTrainingSession,
+  computeTrainingOutcome,
+  getTrainingDrillByKey,
+} from './src/utils/trainingEngine';
+import type {
+  AttributeKey,
+  AttributeRecord,
+  CareerStage,
+  DevelopmentProfile,
+  DevelopmentStage,
+  Position,
+  TrainingSessionRecord,
+} from './src/types/career';
 
 dotenv.config();
 
@@ -275,7 +304,12 @@ async function startServer() {
         return;
       }
 
-      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      const cleanedText = rawText
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+
+      const parsed = JSON.parse(cleanedText) as Record<string, unknown>;
       const homeAwayRaw = sanitizeExtractedString(parsed.homeAway, 10);
       const resultRaw = sanitizeExtractedString(parsed.result, 5);
       const dateRaw = sanitizeExtractedString(parsed.gameDate, 20);
@@ -321,6 +355,211 @@ async function startServer() {
     }
   });
 
+  app.post('/api/progression/validate', async (req, res) => {
+    let authUser: { uid: string; email?: string };
+    try {
+      authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    } catch (authErr) {
+      res.status(401).json({
+        error: authErr instanceof Error ? authErr.message : 'Unauthorized request.',
+      });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    const action = typeof body.action === 'string' ? body.action : '';
+
+    if (typeof body.ownerId === 'string' && body.ownerId !== authUser.uid) {
+      res.status(403).json({ error: 'Career ownership mismatch.' });
+      return;
+    }
+
+    const validPositions = new Set<Position>(['PG', 'SG', 'SF', 'PF', 'C']);
+    const validProfiles = new Set<DevelopmentProfile>([
+      'early_developer',
+      'normal_developer',
+      'late_developer',
+      'high_potential',
+      'low_potential',
+      'custom',
+    ]);
+    const validDevStages = new Set<DevelopmentStage>(['Prospect', 'Rising', 'Prime', 'Veteran']);
+
+    if (action === 'upgrade_attribute') {
+      const position = body.position as Position;
+      const archetypeName = typeof body.archetypeName === 'string' ? body.archetypeName : '';
+      const attributeKey = body.attributeKey as AttributeKey;
+      const developmentProfile = validProfiles.has(body.developmentProfile as DevelopmentProfile)
+        ? (body.developmentProfile as DevelopmentProfile)
+        : 'normal_developer';
+      const developmentStage = validDevStages.has(body.developmentStage as DevelopmentStage)
+        ? (body.developmentStage as DevelopmentStage)
+        : 'Prospect';
+      const availablePoints = Number(body.availablePoints);
+      const rawAttributes = Array.isArray(body.attributes) ? (body.attributes as AttributeRecord[]) : [];
+
+      if (!validPositions.has(position) || !ATTRIBUTE_META_MAP[attributeKey]) {
+        res.status(400).json({ error: 'Invalid position or attribute key.' });
+        return;
+      }
+
+      const targetAttr = rawAttributes.find((a) => a.key === attributeKey);
+      if (!targetAttr) {
+        res.status(400).json({ error: 'Target attribute not found in snapshot.' });
+        return;
+      }
+      if (!Number.isFinite(targetAttr.currentValue)) {
+        res.status(400).json({ error: 'Invalid attribute rating in snapshot.' });
+        return;
+      }
+
+      const nextValue = Math.round(targetAttr.currentValue) + 1;
+      const bounds = validateAttributeBounds(targetAttr, nextValue);
+      if (!bounds.valid) {
+        res.status(400).json({ error: bounds.reason || 'Attribute ceiling reached.' });
+        return;
+      }
+
+      const cost = getAttributeUpgradeCost({
+        attributeKey,
+        currentValue: targetAttr.currentValue,
+        potentialValue: targetAttr.potentialValue ?? targetAttr.maxCap,
+        maxCap: targetAttr.maxCap,
+        position,
+        archetypeName,
+        developmentProfile,
+        developmentStage,
+      });
+
+      if (!Number.isFinite(availablePoints) || availablePoints < cost) {
+        res.status(400).json({
+          error: `Insufficient progression points (requires ${cost} pts).`,
+        });
+        return;
+      }
+
+      const updatedAttributes = rawAttributes.map((a) =>
+        a.key === attributeKey ? { ...a, currentValue: nextValue } : a,
+      );
+      const newOvr = calculateOverallRating(updatedAttributes, position, archetypeName);
+      const potentialOvr = calculatePotentialOverallRating(updatedAttributes, position, archetypeName);
+
+      res.json({
+        valid: true,
+        cost,
+        newValue: nextValue,
+        newOvr,
+        potentialOvr,
+        progressionPointsRemaining: Math.max(0, availablePoints - cost),
+      });
+      return;
+    }
+
+    if (action === 'complete_training') {
+      const drillKey = typeof body.drillKey === 'string' ? body.drillKey : '';
+      const position = body.position as Position;
+      const archetypeName = typeof body.archetypeName === 'string' ? body.archetypeName : '';
+      const developmentProfile = validProfiles.has(body.developmentProfile as DevelopmentProfile)
+        ? (body.developmentProfile as DevelopmentProfile)
+        : 'normal_developer';
+      const developmentStage = validDevStages.has(body.developmentStage as DevelopmentStage)
+        ? (body.developmentStage as DevelopmentStage)
+        : 'Prospect';
+      const age = Number.isFinite(Number(body.age)) ? Math.round(Number(body.age)) : 18;
+      const customDevRate = Number.isFinite(Number(body.customDevRate))
+        ? Number(body.customDevRate)
+        : 1.0;
+
+      const drill = getTrainingDrillByKey(drillKey);
+      if (!drill || !validPositions.has(position)) {
+        res.status(400).json({ error: 'Invalid training drill or position.' });
+        return;
+      }
+
+      const rawAttributes = Array.isArray(body.attributes) ? (body.attributes as AttributeRecord[]) : [];
+      const recentSessions = Array.isArray(body.recentSessions)
+        ? (body.recentSessions as TrainingSessionRecord[])
+        : [];
+      const targetAttr = rawAttributes.find((a) => a.key === drill.targetAttributeKey);
+
+      const nowMs = Date.now();
+      const eligibility = canRunTrainingSession({
+        drillKey,
+        recentSessions,
+        targetAttribute: targetAttr,
+        nowMs,
+      });
+      if (!eligibility.allowed) {
+        res.status(429).json({ error: eligibility.reason || 'Training cooldown active.' });
+        return;
+      }
+
+      const devMultiplier = getEffectiveDevelopmentMultiplier({
+        profile: developmentProfile,
+        customDevRate,
+        age,
+        developmentStage,
+      });
+
+      const outcome = computeTrainingOutcome({
+        drill,
+        targetAttribute: targetAttr,
+        devMultiplier,
+      });
+
+      const updatedAttributes = rawAttributes.map((a) =>
+        a.key === drill.targetAttributeKey
+          ? { ...a, currentValue: clampAttributeRating(outcome.newAttributeValue) }
+          : a,
+      );
+      const newOvr = calculateOverallRating(updatedAttributes, position, archetypeName);
+      const potentialOvr = calculatePotentialOverallRating(updatedAttributes, position, archetypeName);
+
+      res.json({
+        valid: true,
+        xpReward: outcome.xpReward,
+        attributeGain: outcome.attributeGain,
+        pointsGain: outcome.pointsGain,
+        newAttributeValue: outcome.newAttributeValue,
+        newOvr,
+        potentialOvr,
+        completedAtMs: nowMs,
+        completedDate: new Date(nowMs).toISOString().slice(0, 10),
+      });
+      return;
+    }
+
+    if (action === 'update_dev_profile') {
+      const profile = body.developmentProfile as DevelopmentProfile;
+      if (!validProfiles.has(profile) || !DEVELOPMENT_PROFILES[profile]) {
+        res.status(400).json({ error: 'Invalid development profile.' });
+        return;
+      }
+      const rawRate = Number(body.customDevRate ?? 1.0);
+      const customDevRate = Number.isFinite(rawRate)
+        ? Math.max(0.5, Math.min(1.5, Math.round(rawRate * 100) / 100))
+        : 1.0;
+      const age = Number.isFinite(Number(body.age))
+        ? Math.max(14, Math.min(44, Math.round(Number(body.age))))
+        : 18;
+      const careerStage = (typeof body.careerStage === 'string'
+        ? body.careerStage
+        : 'High School') as CareerStage;
+      const developmentStage = deriveDevelopmentStage(age, careerStage);
+
+      res.json({
+        valid: true,
+        developmentProfile: profile,
+        customDevRate,
+        age,
+        developmentStage,
+      });
+      return;
+    }
+
+    res.status(400).json({ error: 'Unsupported progression validation action.' });
+  });
+
   const httpServer = http.createServer(app);
 
   if (!isProduction) {
@@ -330,7 +569,7 @@ async function startServer() {
       server: {
         middlewareMode: true,
         hmr: disableHmr ? false : { server: httpServer },
-        ws: { server: httpServer },
+        ws: disableHmr ? false : { server: httpServer },
       },
       appType: 'spa',
     });

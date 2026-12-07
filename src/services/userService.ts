@@ -1,5 +1,5 @@
 import { User } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { deleteField, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { UserPreferences, UserProfile } from '../types/career';
 
@@ -17,9 +17,20 @@ export async function syncUserProfile(firebaseUser: User): Promise<UserProfile> 
   try {
     const snap = await getDoc(ref);
     if (snap.exists()) {
-      const data = snap.data() as UserProfile;
+      const data = snap.data() as UserProfile & { photoURL?: string | null };
+      if (data.photoURL === null) {
+        try {
+          await updateDoc(ref, {
+            photoURL: deleteField(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Non-fatal cleanup for legacy documents
+        }
+      }
       return {
         ...data,
+        photoURL: typeof data.photoURL === 'string' && data.photoURL.trim() ? data.photoURL : undefined,
         preferences: data.preferences || DEFAULT_USER_PREFERENCES,
       };
     }

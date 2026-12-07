@@ -9,6 +9,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppShell } from './components/layout/AppShell';
 import { CreatePlayerPage } from './components/pages/CreatePlayerPage';
 import { DashboardPage } from './components/pages/DashboardPage';
+import { DevelopmentPage } from './components/pages/DevelopmentPage';
 import { GameCenterPage } from './components/pages/GameCenterPage';
 import { GameDetailsPage } from './components/pages/GameDetailsPage';
 import { MyCareersPage } from './components/pages/MyCareersPage';
@@ -71,6 +72,8 @@ function CareerModeRouter() {
           );
         }
         return <GameCenterPage onNavigate={handleNavigate} onSelectGame={handleSelectGame} />;
+      case 'development':
+        return <DevelopmentPage onNavigate={handleNavigate} />;
       case 'statistics':
         return <StatisticsPage onNavigate={handleNavigate} onSelectGame={handleSelectGame} />;
       case 'profile':

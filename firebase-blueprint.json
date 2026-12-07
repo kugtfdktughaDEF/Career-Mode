@@ -31,10 +31,23 @@
         "currentSeasonId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "currentSeasonLabel": { "type": "string", "minLength": 1, "maxLength": 40 },
         "overallRating": { "type": "integer" },
+        "previousOvr": { "type": "integer" },
+        "highestOvr": { "type": "integer" },
+        "potentialOvr": { "type": "integer" },
         "xpBalance": { "type": "integer" },
         "progressionLevel": { "type": "integer" },
         "progressionXpIntoLevel": { "type": "integer" },
         "progressionXpForNextLevel": { "type": "integer" },
+        "progressionPoints": { "type": "integer" },
+        "progressionPointsSpent": { "type": "integer" },
+        "developmentProfile": {
+          "type": "string",
+          "enum": ["early_developer", "normal_developer", "late_developer", "high_potential", "low_potential", "custom"]
+        },
+        "developmentStage": { "type": "string", "enum": ["Prospect", "Rising", "Prime", "Veteran"] },
+        "age": { "type": "integer" },
+        "customDevRate": { "type": "number" },
+        "lastProgressionAt": { "type": "string", "maxLength": 40 },
         "playerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "playerSummary": { "type": "object" },
         "careerStatsSummary": { "type": "object" },
@@ -260,7 +273,7 @@
     },
     "Attribute": {
       "title": "Attribute",
-      "description": "Player attribute rating and cap architecture record.",
+      "description": "Player attribute rating, potential ceiling, and progression history record.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -270,7 +283,11 @@
         "key": { "type": "string", "maxLength": 40 },
         "label": { "type": "string", "maxLength": 60 },
         "currentValue": { "type": "integer" },
+        "startingValue": { "type": "integer" },
+        "potentialValue": { "type": "integer" },
         "maxCap": { "type": "integer" },
+        "history": { "type": "array" },
+        "lastUpdatedDate": { "type": "string", "maxLength": 20 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -278,30 +295,164 @@
     },
     "Badge": {
       "title": "Badge",
-      "description": "Player badge architecture record.",
+      "description": "Player basketball badge record with tier and progression tracking.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "key": { "type": "string", "maxLength": 60 },
         "name": { "type": "string", "maxLength": 60 },
         "category": { "type": "string", "maxLength": 40 },
-        "tier": { "type": "string", "enum": ["Locked", "Bronze", "Silver", "Gold", "Hall of Fame"] },
+        "description": { "type": "string", "maxLength": 240 },
+        "tier": { "type": "string", "enum": ["Locked", "Bronze", "Silver", "Gold", "Hall of Fame", "Legend"] },
+        "maxTier": { "type": "string", "enum": ["Bronze", "Silver", "Gold", "Hall of Fame", "Legend"] },
+        "progressPct": { "type": "integer" },
+        "unlockedAtLabel": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "careerId", "ownerId", "name", "category", "tier", "createdAt", "updatedAt"]
     },
+    "TrainingSession": {
+      "title": "TrainingSession",
+      "description": "Completed player training session record respecting cooldowns and caps.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "drillKey": { "type": "string", "maxLength": 60 },
+        "sessionName": { "type": "string", "maxLength": 80 },
+        "category": { "type": "string", "maxLength": 40 },
+        "targetAttributeKey": { "type": "string", "maxLength": 40 },
+        "targetAttributeLabel": { "type": "string", "maxLength": 60 },
+        "difficulty": { "type": "string", "enum": ["Standard", "Pro", "Elite"] },
+        "durationMinutes": { "type": "integer" },
+        "xpReward": { "type": "integer" },
+        "attributeGain": { "type": "integer" },
+        "pointsGain": { "type": "integer" },
+        "status": { "type": "string", "enum": ["completed"] },
+        "completedDate": { "type": "string", "maxLength": 20 },
+        "completedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "careerId",
+        "ownerId",
+        "drillKey",
+        "sessionName",
+        "category",
+        "targetAttributeKey",
+        "targetAttributeLabel",
+        "difficulty",
+        "durationMinutes",
+        "xpReward",
+        "attributeGain",
+        "pointsGain",
+        "status",
+        "completedDate",
+        "completedAtMs",
+        "createdAt"
+      ]
+    },
+    "ProgressionHistory": {
+      "title": "ProgressionHistory",
+      "description": "Permanent immutable player progression timeline entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "eventDate": { "type": "string", "maxLength": 20 },
+        "eventType": {
+          "type": "string",
+          "enum": [
+            "ovr_change",
+            "attribute_upgrade",
+            "attribute_decrease",
+            "badge_unlock",
+            "badge_upgrade",
+            "xp_gained",
+            "level_up",
+            "training_completed",
+            "potential_change",
+            "objective_completed"
+          ]
+        },
+        "title": { "type": "string", "maxLength": 100 },
+        "previousValue": { "type": "string", "maxLength": 60 },
+        "newValue": { "type": "string", "maxLength": 60 },
+        "source": { "type": "string", "maxLength": 120 },
+        "gameId": { "type": "string", "maxLength": 128 },
+        "trainingSessionId": { "type": "string", "maxLength": 128 },
+        "attributeKey": { "type": "string", "maxLength": 40 },
+        "badgeKey": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "careerId", "ownerId", "eventDate", "eventType", "title", "previousValue", "newValue", "source", "createdAt"]
+    },
+    "DevelopmentObjective": {
+      "title": "DevelopmentObjective",
+      "description": "Player development milestone objective with XP and progression point rewards.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "key": { "type": "string", "maxLength": 60 },
+        "title": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 40 },
+        "targetValue": { "type": "integer" },
+        "currentValue": { "type": "integer" },
+        "xpReward": { "type": "integer" },
+        "pointsReward": { "type": "integer" },
+        "completed": { "type": "boolean" },
+        "completedAtLabel": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "careerId",
+        "ownerId",
+        "key",
+        "title",
+        "description",
+        "category",
+        "targetValue",
+        "currentValue",
+        "xpReward",
+        "pointsReward",
+        "completed",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "XpTransaction": {
       "title": "XpTransaction",
-      "description": "Immutable XP ledger transaction linked to career and optional game.",
+      "description": "Immutable XP ledger transaction linked to career, game, or training session.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "careerId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "gameId": { "type": "string", "maxLength": 128 },
-        "type": { "type": "string", "enum": ["initial_bonus", "game_award", "game_edit_adjustment", "game_delete_reversal"] },
+        "trainingSessionId": { "type": "string", "maxLength": 128 },
+        "type": {
+          "type": "string",
+          "enum": [
+            "initial_bonus",
+            "game_award",
+            "game_edit_adjustment",
+            "game_delete_reversal",
+            "training_award",
+            "objective_award",
+            "achievement_award"
+          ]
+        },
         "amount": { "type": "integer" },
         "source": { "type": "string", "maxLength": 80 },
         "notes": { "type": "string", "maxLength": 200 },
@@ -474,11 +625,23 @@
     },
     "/careers/{careerId}/attributes/{attrId}": {
       "schema": { "$ref": "#/entities/Attribute" },
-      "description": "Player attribute architecture records for a career."
+      "description": "Player attribute rating, potential ceiling, and progression history records."
     },
     "/careers/{careerId}/badges/{badgeId}": {
       "schema": { "$ref": "#/entities/Badge" },
-      "description": "Player badge architecture records for a career."
+      "description": "Player badge tiers and progress records."
+    },
+    "/careers/{careerId}/trainingSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/TrainingSession" },
+      "description": "Completed player training sessions."
+    },
+    "/careers/{careerId}/progressionHistory/{eventId}": {
+      "schema": { "$ref": "#/entities/ProgressionHistory" },
+      "description": "Immutable player development history timeline."
+    },
+    "/careers/{careerId}/developmentObjectives/{objectiveId}": {
+      "schema": { "$ref": "#/entities/DevelopmentObjective" },
+      "description": "Player development milestone objectives."
     },
     "/careers/{careerId}/xpTransactions/{txId}": {
       "schema": { "$ref": "#/entities/XpTransaction" },

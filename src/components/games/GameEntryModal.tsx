@@ -145,8 +145,23 @@ export function GameEntryModal({
   const [extractedMeta, setExtractedMeta] = useState<ExtractedBoxScore | null>(null);
   const [needsReviewFields, setNeedsReviewFields] = useState<Set<string>>(new Set());
 
+  const wasOpenRef = useRef(false);
+  const prevEditingIdRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!open || !workspace) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      prevEditingIdRef.current = null;
+      return;
+    }
+    if (!workspace) return;
+
+    const currentEditingId = editingGame?.id ?? null;
+    if (wasOpenRef.current && prevEditingIdRef.current === currentEditingId) {
+      return;
+    }
+    wasOpenRef.current = true;
+    prevEditingIdRef.current = currentEditingId;
 
     const defaultSeason = workspace.currentSeason || workspace.seasons[0];
     const defaultTeam = workspace.currentTeam || workspace.teams[0];

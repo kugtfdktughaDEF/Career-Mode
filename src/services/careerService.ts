@@ -1,11 +1,14 @@
 import {
   collection,
+  deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
   limit,
   query,
   serverTimestamp,
+  setDoc,
   updateDoc,
   where,
   writeBatch,
@@ -14,26 +17,55 @@ import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage
 import { db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
 import {
   AchievementRecord,
+  AttributeKey,
   AttributeRecord,
   BadgeRecord,
   Career,
   CareerEventRecord,
   CareerWorkspaceData,
   CreatePlayerInput,
+  DevelopmentObjectiveRecord,
+  DevelopmentProfile,
   GameEntryInput,
   GameRecord,
   PlayerRecord,
+  Position,
+  ProgressionHistoryRecord,
   SeasonRecord,
   StatisticRecord,
   TeamRecord,
+  TrainingSessionRecord,
   XpTransactionRecord,
 } from '../types/career';
 import {
+  appendAttributeHistory,
+  ATTRIBUTE_CATALOG,
+  clampAttributeRating,
+  getTodayDateString,
+  validateAttributeBounds,
+} from '../utils/attributeEngine';
+import {
+  BADGE_CATALOG,
+  compareBadgeTier,
+  evaluateBadgeProgress,
+  resolveBadgeDefinition,
+} from '../utils/badgeEngine';
+import {
   generateSafeId,
   STAGE_DEFAULTS,
-  STARTER_ATTRIBUTE_SLOTS,
-  STARTER_BADGE_SLOTS,
 } from '../utils/careerHelpers';
+import {
+  buildAttributeSeedMap,
+  computeAgeFromDob,
+  deriveDevelopmentStage,
+  DEVELOPMENT_OBJECTIVE_TEMPLATES,
+  DEVELOPMENT_PROFILES,
+  evaluateObjectivesProgress,
+} from '../utils/developmentEngine';
+import {
+  calculateOverallRating,
+  calculatePotentialOverallRating,
+} from '../utils/overallEngine';
 import {
   computeAggregateStats,
   computeGameMetrics,
@@ -43,11 +75,151 @@ import {
   sortGamesDescending,
   validateGameEntry,
 } from '../utils/statisticsEngine';
+import { getTrainingDrillByKey } from '../utils/trainingEngine';
 import {
   calculateGameXp,
-  calculateProgressionFromXp,
+  calculateLevelAndPoints,
   XP_CONFIG,
 } from '../utils/xpEngine';
+import {
+  validateAttributeUpgradeOnServer,
+  validateDevelopmentProfileOnServer,
+  validateTrainingSessionOnServer,
+} from './progressionValidationService';
+
+interface QueuedBatchOp {
+  path: string;
+  opType: OperationType;
+  apply: (batch: ReturnType<typeof writeBatch>) => void;
+}
+
+class BatchChunkError extends Error {
+  readonly path: string;
+  readonly opType: OperationType;
+  readonly causeError: unknown;
+
+  constructor(causeError: unknown, path: string, opType: OperationType) {
+    super(causeError instanceof Error ? causeError.message : String(causeError));
+    this.causeError = causeError;
+    this.path = path;
+    this.opType = opType;
+  }
+}
+
+/**
+ * Firestore Security Rules cap total get()/exists()/getAfter()/existsAfter()
+ * evaluations across a multi-document batch/transaction at 20.
+ * Keeping each batch at <= 5 subcollection writes guarantees <= 15 rule lookups per commit.
+ */
+class BatchQueue {
+  private ops: QueuedBatchOp[] = [];
+
+  set(ref: ReturnType<typeof doc>, data: unknown): void {
+    this.ops.push({
+      path: ref.path,
+      opType: OperationType.CREATE,
+      apply: (batch) => batch.set(ref, data),
+    });
+  }
+
+  update(ref: ReturnType<typeof doc>, data: Record<string, unknown>): void {
+    this.ops.push({
+      path: ref.path,
+      opType: OperationType.UPDATE,
+      apply: (batch) => batch.update(ref, data),
+    });
+  }
+
+  delete(ref: ReturnType<typeof doc>): void {
+    this.ops.push({
+      path: ref.path,
+      opType: OperationType.DELETE,
+      apply: (batch) => batch.delete(ref),
+    });
+  }
+
+  async commitChunked(chunkSize = 5): Promise<void> {
+    for (let i = 0; i < this.ops.length; i += chunkSize) {
+      const slice = this.ops.slice(i, i + chunkSize);
+      const batch = writeBatch(db);
+      for (const op of slice) {
+        op.apply(batch);
+      }
+      try {
+        await batch.commit();
+      } catch (err) {
+        const summaryPath = slice.map((s) => s.path).join(', ');
+        const primaryOp = slice[0]?.opType ?? OperationType.WRITE;
+        throw new BatchChunkError(err, summaryPath, primaryOp);
+      }
+    }
+  }
+}
+
+function handleBatchError(
+  error: unknown,
+  fallbackOp: OperationType,
+  fallbackPath: string,
+): never {
+  if (error instanceof BatchChunkError) {
+    handleFirestoreError(error.causeError, error.opType, error.path);
+  }
+  handleFirestoreError(error, fallbackOp, fallbackPath);
+}
+
+const ALLOWED_CAREER_KEYS = new Set<string>([
+  'id',
+  'ownerId',
+  'name',
+  'archived',
+  'currentStage',
+  'currentTeamId',
+  'currentTeamName',
+  'currentSeasonId',
+  'currentSeasonLabel',
+  'overallRating',
+  'previousOvr',
+  'highestOvr',
+  'potentialOvr',
+  'xpBalance',
+  'progressionLevel',
+  'progressionXpIntoLevel',
+  'progressionXpForNextLevel',
+  'progressionPoints',
+  'progressionPointsSpent',
+  'developmentProfile',
+  'developmentStage',
+  'age',
+  'customDevRate',
+  'lastProgressionAt',
+  'playerId',
+  'playerSummary',
+  'careerStatsSummary',
+  'createdAt',
+  'updatedAt',
+]);
+
+const VALID_POSITIONS = new Set<Position>(['PG', 'SG', 'SF', 'PF', 'C']);
+const VALID_SECONDARY_POSITIONS = new Set(['None', 'PG', 'SG', 'SF', 'PF', 'C']);
+const VALID_STAGES = new Set(['High School', 'AAU', 'College', 'NBA']);
+
+function isValidSafeId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length >= 1 &&
+    value.length <= 128 &&
+    /^[a-zA-Z0-9_-]+$/.test(value)
+  );
+}
+
+function isValidFirestoreTimestamp(value: unknown): boolean {
+  return Boolean(
+    value &&
+    typeof value === 'object' &&
+    (('toMillis' in value && typeof (value as { toMillis?: unknown }).toMillis === 'function') ||
+      ('seconds' in value && typeof (value as { seconds?: unknown }).seconds === 'number')),
+  );
+}
 
 export async function listUserCareers(uid: string): Promise<Career[]> {
   const path = 'careers';
@@ -74,6 +246,7 @@ export async function createCareerWithPlayer(uid: string, input: CreatePlayerInp
   const eventId = generateSafeId('evt');
   const achievementId = generateSafeId('ach');
   const txId = generateSafeId('xpt');
+  const initHistId = generateSafeId('ph');
 
   const stageCfg = STAGE_DEFAULTS[input.startingStage];
   const firstName = input.firstName.trim().slice(0, 40);
@@ -81,6 +254,10 @@ export async function createCareerWithPlayer(uid: string, input: CreatePlayerInp
   const highSchool = input.highSchool.trim().slice(0, 80);
   const country = input.country.trim().slice(0, 64);
   const archetype = input.archetype.trim().slice(0, 60);
+  const devProfile: DevelopmentProfile = input.developmentProfile || 'normal_developer';
+  const age = computeAgeFromDob(input.dateOfBirth);
+  const devStage = deriveDevelopmentStage(age, input.startingStage);
+  const todayDate = getTodayDateString();
 
   const defaultTeamName =
     input.startingStage === 'High School'
@@ -124,6 +301,46 @@ export async function createCareerWithPlayer(uid: string, input: CreatePlayerInp
 
   const now = serverTimestamp();
 
+  // Generate full 22-attribute set and derive OVR + Potential OVR authentically
+  const seeds = buildAttributeSeedMap({
+    position: input.position,
+    archetypeName: archetype,
+    startingStage: input.startingStage,
+    developmentProfile: devProfile,
+  });
+
+  const attributeDocs: AttributeRecord[] = seeds.map((seed) => ({
+    id: `attr_${seed.key}`,
+    careerId,
+    ownerId: uid,
+    category: seed.category,
+    key: seed.key,
+    label: seed.label,
+    currentValue: seed.currentValue,
+    startingValue: seed.startingValue,
+    potentialValue: seed.potentialValue,
+    maxCap: seed.maxCap,
+    history: [
+      {
+        date: todayDate,
+        value: seed.currentValue,
+        delta: 0,
+        source: 'Initial Prospect Profile',
+      },
+    ],
+    lastUpdatedDate: todayDate,
+    createdAt: now,
+    updatedAt: now,
+  }));
+
+  const computedOvr = calculateOverallRating(attributeDocs, input.position, archetype);
+  const computedPotentialOvr = calculatePotentialOverallRating(
+    attributeDocs,
+    input.position,
+    archetype,
+  );
+  const initialProg = calculateLevelAndPoints(XP_CONFIG.initialCareerBonus, 0, 0);
+
   const careerDoc: Career = {
     id: careerId,
     ownerId: uid,
@@ -134,11 +351,21 @@ export async function createCareerWithPlayer(uid: string, input: CreatePlayerInp
     currentTeamName: defaultTeamName,
     currentSeasonId: seasonId,
     currentSeasonLabel: stageCfg.seasonLabel,
-    overallRating: stageCfg.startingOverall,
-    xpBalance: XP_CONFIG.initialCareerBonus,
-    progressionLevel: 1,
-    progressionXpIntoLevel: XP_CONFIG.initialCareerBonus,
-    progressionXpForNextLevel: XP_CONFIG.levelBaseXp,
+    overallRating: computedOvr,
+    previousOvr: computedOvr,
+    highestOvr: computedOvr,
+    potentialOvr: Math.max(computedOvr, computedPotentialOvr),
+    xpBalance: Math.min(100000000, initialProg.xpBalance),
+    progressionLevel: Math.min(99, Math.max(1, initialProg.progressionLevel)),
+    progressionXpIntoLevel: Math.max(0, initialProg.progressionXpIntoLevel),
+    progressionXpForNextLevel: Math.max(100, initialProg.progressionXpForNextLevel),
+    progressionPoints: Math.min(100000, initialProg.availableProgressionPoints),
+    progressionPointsSpent: 0,
+    developmentProfile: devProfile,
+    developmentStage: devStage,
+    age: Math.max(13, Math.min(48, Math.round(age))),
+    customDevRate: 1.0,
+    lastProgressionAt: todayDate,
     playerId,
     playerSummary,
     careerStatsSummary,
@@ -242,60 +469,128 @@ export async function createCareerWithPlayer(uid: string, input: CreatePlayerInp
     createdAt: now,
   };
 
-  const batch = writeBatch(db);
+  const initHistoryDoc: ProgressionHistoryRecord = {
+    id: initHistId,
+    careerId,
+    ownerId: uid,
+    eventDate: todayDate,
+    eventType: 'ovr_change',
+    title: 'Prospect Scouting Baseline Established',
+    previousValue: `${computedOvr} OVR`,
+    newValue: `${computedOvr} OVR (${careerDoc.potentialOvr} POT)`,
+    source: `${input.position} · ${archetype}`.slice(0, 120),
+    createdAt: now,
+  };
 
-  batch.set(doc(db, 'careers', careerId), careerDoc);
-  batch.set(doc(db, 'careers', careerId, 'players', playerId), playerDoc);
-  batch.set(doc(db, 'careers', careerId, 'teams', teamId), teamDoc);
-  batch.set(doc(db, 'careers', careerId, 'seasons', seasonId), seasonDoc);
-  batch.set(doc(db, 'careers', careerId, 'careerEvents', eventId), eventDoc);
-  batch.set(doc(db, 'careers', careerId, 'achievements', achievementId), achievementDoc);
-  batch.set(doc(db, 'careers', careerId, 'xpTransactions', txId), xpTxDoc);
+  const coreSubBatch = writeBatch(db);
+  coreSubBatch.set(doc(db, 'careers', careerId, 'players', playerId), playerDoc);
+  coreSubBatch.set(doc(db, 'careers', careerId, 'teams', teamId), teamDoc);
+  coreSubBatch.set(doc(db, 'careers', careerId, 'seasons', seasonId), seasonDoc);
 
-  for (const attr of STARTER_ATTRIBUTE_SLOTS) {
-    const attrId = generateSafeId('atr');
-    const baseVal = Math.max(40, Math.min(90, stageCfg.startingOverall + attr.offset));
-    const attrDoc: AttributeRecord = {
-      id: attrId,
-      careerId,
-      ownerId: uid,
-      category: attr.category,
-      key: attr.key,
-      label: attr.label,
-      currentValue: baseVal,
-      maxCap: Math.min(99, baseVal + 18),
-      createdAt: now,
-      updatedAt: now,
-    };
-    batch.set(doc(db, 'careers', careerId, 'attributes', attrId), attrDoc);
+  const progressionQueue = new BatchQueue();
+
+  progressionQueue.set(doc(db, 'careers', careerId, 'careerEvents', eventId), eventDoc);
+  progressionQueue.set(doc(db, 'careers', careerId, 'achievements', achievementId), achievementDoc);
+  progressionQueue.set(doc(db, 'careers', careerId, 'xpTransactions', txId), xpTxDoc);
+  progressionQueue.set(doc(db, 'careers', careerId, 'progressionHistory', initHistId), initHistoryDoc);
+
+  for (const attrDoc of attributeDocs) {
+    progressionQueue.set(doc(db, 'careers', careerId, 'attributes', attrDoc.id), attrDoc);
   }
 
-  for (const badge of STARTER_BADGE_SLOTS) {
-    const badgeId = generateSafeId('bdg');
+  for (const badgeDef of BADGE_CATALOG) {
+    const evalRes = evaluateBadgeProgress({
+      definition: badgeDef,
+      attributes: attributeDocs,
+      games: [],
+      position: input.position,
+      archetypeName: archetype,
+    });
+    const badgeId = `bdg_${badgeDef.key}`;
     const badgeDoc: BadgeRecord = {
       id: badgeId,
       careerId,
       ownerId: uid,
-      name: badge.name,
-      category: badge.category,
-      tier: 'Locked',
+      key: badgeDef.key,
+      name: badgeDef.name,
+      category: badgeDef.category,
+      description: badgeDef.description.slice(0, 240),
+      tier: evalRes.tier,
+      maxTier: evalRes.maxTier,
+      progressPct: Math.min(100, Math.max(0, Math.round(evalRes.progressPct))),
       createdAt: now,
       updatedAt: now,
     };
-    batch.set(doc(db, 'careers', careerId, 'badges', badgeId), badgeDoc);
+    progressionQueue.set(doc(db, 'careers', careerId, 'badges', badgeId), badgeDoc);
   }
 
-  batch.update(doc(db, 'users', uid), {
-    activeCareerId: careerId,
-    updatedAt: now,
-  });
+  for (const tpl of DEVELOPMENT_OBJECTIVE_TEMPLATES) {
+    const objId = `obj_${tpl.key}`;
+    const objDoc: DevelopmentObjectiveRecord = {
+      id: objId,
+      careerId,
+      ownerId: uid,
+      key: tpl.key,
+      title: tpl.title,
+      description: tpl.description,
+      category: tpl.category,
+      targetValue: tpl.targetValue,
+      currentValue: Math.min(
+        tpl.targetValue,
+        Math.max(
+          0,
+          Math.round(
+            tpl.computeCurrent({
+              games: [],
+              attributes: attributeDocs,
+              trainingSessions: [],
+              overallRating: computedOvr,
+            }),
+          ),
+        ),
+      ),
+      xpReward: tpl.xpReward,
+      pointsReward: tpl.pointsReward,
+      completed: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    progressionQueue.set(doc(db, 'careers', careerId, 'developmentObjectives', objId), objDoc);
+  }
 
   try {
-    await batch.commit();
-    return careerDoc;
+    await setDoc(doc(db, 'careers', careerId), careerDoc);
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `careers/${careerId}`);
+    handleFirestoreError(error, OperationType.CREATE, `careers/${careerId}`);
   }
+
+  try {
+    await coreSubBatch.commit();
+  } catch (error) {
+    await deleteDoc(doc(db, 'careers', careerId)).catch(() => undefined);
+    handleFirestoreError(
+      error,
+      OperationType.CREATE,
+      `careers/${careerId}/players/${playerId} [core subcollections]`,
+    );
+  }
+
+  try {
+    await progressionQueue.commitChunked(5);
+  } catch (error) {
+    handleBatchError(error, OperationType.WRITE, `careers/${careerId} [progression batch]`);
+  }
+
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      activeCareerId: careerId,
+      updatedAt: now,
+    });
+  } catch (err) {
+    console.warn('Unable to persist activeCareerId on user profile during career creation:', err);
+  }
+
+  return careerDoc;
 }
 
 export async function loadCareerWorkspace(uid: string, careerId: string): Promise<CareerWorkspaceData | null> {
@@ -320,16 +615,22 @@ export async function loadCareerWorkspace(uid: string, careerId: string): Promis
       eventsSnap,
       attrsSnap,
       badgesSnap,
+      trainingSnap,
+      historySnap,
+      objectivesSnap,
     ] = await Promise.all([
       getDoc(doc(db, 'careers', careerId, 'players', career.playerId)),
       getDocs(query(collection(db, 'careers', careerId, 'teams'), where('ownerId', '==', uid), limit(20))),
       getDocs(query(collection(db, 'careers', careerId, 'seasons'), where('ownerId', '==', uid), limit(20))),
       getDocs(query(collection(db, 'careers', careerId, 'games'), where('ownerId', '==', uid), limit(200))),
-      getDocs(query(collection(db, 'careers', careerId, 'xpTransactions'), where('ownerId', '==', uid), limit(100))),
+      getDocs(query(collection(db, 'careers', careerId, 'xpTransactions'), where('ownerId', '==', uid), limit(150))),
       getDocs(query(collection(db, 'careers', careerId, 'achievements'), where('ownerId', '==', uid), limit(50))),
       getDocs(query(collection(db, 'careers', careerId, 'careerEvents'), where('ownerId', '==', uid), limit(20))),
-      getDocs(query(collection(db, 'careers', careerId, 'attributes'), where('ownerId', '==', uid), limit(25))),
-      getDocs(query(collection(db, 'careers', careerId, 'badges'), where('ownerId', '==', uid), limit(25))),
+      getDocs(query(collection(db, 'careers', careerId, 'attributes'), where('ownerId', '==', uid), limit(30))),
+      getDocs(query(collection(db, 'careers', careerId, 'badges'), where('ownerId', '==', uid), limit(40))),
+      getDocs(query(collection(db, 'careers', careerId, 'trainingSessions'), where('ownerId', '==', uid), limit(100))),
+      getDocs(query(collection(db, 'careers', careerId, 'progressionHistory'), where('ownerId', '==', uid), limit(150))),
+      getDocs(query(collection(db, 'careers', careerId, 'developmentObjectives'), where('ownerId', '==', uid), limit(25))),
     ]);
 
     const player = playerSnap.exists() ? (playerSnap.data() as PlayerRecord) : null;
@@ -348,6 +649,17 @@ export async function loadCareerWorkspace(uid: string, careerId: string): Promis
       .filter((e) => e.status === 'upcoming');
     const attributes = attrsSnap.docs.map((d) => d.data() as AttributeRecord);
     const badges = badgesSnap.docs.map((d) => d.data() as BadgeRecord);
+    const trainingSessions = trainingSnap.docs
+      .map((d) => d.data() as TrainingSessionRecord)
+      .sort((a, b) => (b.completedAtMs || 0) - (a.completedAtMs || 0));
+    const progressionHistory = historySnap.docs
+      .map((d) => d.data() as ProgressionHistoryRecord)
+      .sort((a, b) => {
+        const msDiff = getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt);
+        if (msDiff !== 0) return msDiff;
+        return b.eventDate.localeCompare(a.eventDate);
+      });
+    const developmentObjectives = objectivesSnap.docs.map((d) => d.data() as DevelopmentObjectiveRecord);
 
     return {
       career,
@@ -363,9 +675,466 @@ export async function loadCareerWorkspace(uid: string, careerId: string): Promis
       upcomingEvents,
       attributes,
       badges,
+      trainingSessions,
+      progressionHistory,
+      developmentObjectives,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, careerPath);
+  }
+}
+
+/**
+ * Idempotent hydration for careers created in Phase 1 or Phase 2 before the 22-attribute / 30-badge schema existed.
+ * Preserves existing ratings, XP, and game logs without wiping or duplicating records.
+ */
+export async function ensureCareerProgressionInitialized(
+  uid: string,
+  workspace: CareerWorkspaceData,
+): Promise<boolean> {
+  const { career, player, attributes, badges, developmentObjectives, games, trainingSessions } =
+    workspace;
+  const existingAttrKeys = new Set(attributes.map((a) => a.key));
+  const missingAttrDefs = ATTRIBUTE_CATALOG.filter((def) => !existingAttrKeys.has(def.key));
+  const attrsNeedingMetadata = attributes.filter(
+    (a) =>
+      ATTRIBUTE_CATALOG.some((d) => d.key === a.key) &&
+      (a.potentialValue === undefined || a.startingValue === undefined || !a.history),
+  );
+
+  const resolvedBadgeKeys = new Set(
+    badges.map((b) => resolveBadgeDefinition(b)?.key).filter(Boolean) as string[],
+  );
+  const missingBadges = BADGE_CATALOG.filter((def) => !resolvedBadgeKeys.has(def.key));
+  const badgesNeedingSync = badges.filter((b) => {
+    const def = resolveBadgeDefinition(b);
+    if (!def) return false;
+    return (
+      !b.key ||
+      !b.maxTier ||
+      !b.description ||
+      typeof b.progressPct !== 'number' ||
+      !Number.isInteger(b.progressPct) ||
+      b.progressPct < 0 ||
+      b.progressPct > 100
+    );
+  });
+  const existingObjKeys = new Set(developmentObjectives.map((o) => o.key));
+  const missingObjectives = DEVELOPMENT_OBJECTIVE_TEMPLATES.filter((t) => !existingObjKeys.has(t.key));
+
+  const rawCareerRecord = career as unknown as Record<string, unknown>;
+  const unknownCareerKeys = Object.keys(rawCareerRecord).filter(
+    (key) => !ALLOWED_CAREER_KEYS.has(key),
+  );
+  const rawSummary = career.playerSummary;
+  const hasInvalidSummary =
+    !rawSummary ||
+    !VALID_POSITIONS.has(rawSummary.position) ||
+    !VALID_SECONDARY_POSITIONS.has(rawSummary.secondaryPosition) ||
+    typeof rawSummary.height !== 'string' ||
+    rawSummary.height.trim().length < 2 ||
+    typeof rawSummary.wingspan !== 'string' ||
+    rawSummary.wingspan.trim().length < 2 ||
+    typeof rawSummary.archetype !== 'string' ||
+    rawSummary.archetype.trim().length < 2 ||
+    !Number.isInteger(Number(rawSummary.jerseyNumber)) ||
+    !Number.isInteger(Number(rawSummary.weight));
+
+  const needsCareerFields =
+    career.potentialOvr === undefined ||
+    career.progressionPoints === undefined ||
+    career.developmentProfile === undefined ||
+    career.age === undefined ||
+    unknownCareerKeys.length > 0 ||
+    !isValidFirestoreTimestamp(career.createdAt) ||
+    typeof career.name !== 'string' ||
+    !career.name.trim() ||
+    typeof career.archived !== 'boolean' ||
+    !VALID_STAGES.has(career.currentStage) ||
+    typeof career.currentTeamName !== 'string' ||
+    !career.currentTeamName.trim() ||
+    typeof career.currentSeasonLabel !== 'string' ||
+    !career.currentSeasonLabel.trim() ||
+    !isValidSafeId(career.playerId) ||
+    ('currentTeamId' in rawCareerRecord &&
+      rawCareerRecord.currentTeamId !== undefined &&
+      rawCareerRecord.currentTeamId !== null &&
+      !isValidSafeId(rawCareerRecord.currentTeamId)) ||
+    ('currentSeasonId' in rawCareerRecord &&
+      rawCareerRecord.currentSeasonId !== undefined &&
+      rawCareerRecord.currentSeasonId !== null &&
+      !isValidSafeId(rawCareerRecord.currentSeasonId)) ||
+    hasInvalidSummary;
+
+  if (
+    missingAttrDefs.length === 0 &&
+    attrsNeedingMetadata.length === 0 &&
+    missingBadges.length === 0 &&
+    badgesNeedingSync.length === 0 &&
+    missingObjectives.length === 0 &&
+    !needsCareerFields
+  ) {
+    return false;
+  }
+
+  const now = serverTimestamp();
+  const todayDate = getTodayDateString();
+  const batch = new BatchQueue();
+
+  const pos: Position =
+    rawSummary?.position && VALID_POSITIONS.has(rawSummary.position)
+      ? rawSummary.position
+      : player?.position && VALID_POSITIONS.has(player.position)
+        ? player.position
+        : 'PG';
+  const rawArch = String(rawSummary?.archetype || player?.archetype || '3-Level Scorer').trim().slice(0, 60);
+  const archetype = rawArch.length >= 2 ? rawArch : '3-Level Scorer';
+  const safeStage = VALID_STAGES.has(career.currentStage)
+    ? career.currentStage
+    : player?.startingStage && VALID_STAGES.has(player.startingStage)
+      ? player.startingStage
+      : 'High School';
+
+  const validDevProfiles = new Set<DevelopmentProfile>([
+    'early_developer',
+    'normal_developer',
+    'late_developer',
+    'high_potential',
+    'low_potential',
+    'custom',
+  ]);
+  const devProfile: DevelopmentProfile =
+    career.developmentProfile && validDevProfiles.has(career.developmentProfile)
+      ? career.developmentProfile
+      : 'normal_developer';
+  const rawComputedAge = Number(career.age ?? computeAgeFromDob(player?.dateOfBirth));
+  const age = Number.isFinite(rawComputedAge) ? rawComputedAge : 18;
+  const validDevStages = new Set(['Prospect', 'Rising', 'Prime', 'Veteran']);
+  const devStage =
+    career.developmentStage && validDevStages.has(career.developmentStage)
+      ? career.developmentStage
+      : deriveDevelopmentStage(age, safeStage);
+
+  const existingValues: Record<string, number> = {};
+  for (const attr of attributes) {
+    if (attr.key === 'speed_agility') {
+      existingValues.speed = attr.currentValue;
+      existingValues.agility = attr.currentValue;
+    } else {
+      existingValues[attr.key] = attr.currentValue;
+    }
+  }
+
+  const seeds = buildAttributeSeedMap({
+    position: pos,
+    archetypeName: archetype,
+    startingStage: player?.startingStage || safeStage,
+    developmentProfile: devProfile,
+    existingValues,
+  });
+
+  const existingByKey = new Map(attributes.map((a) => [a.key, a]));
+  const finalAttributes: AttributeRecord[] = [];
+
+  for (const seed of seeds) {
+    const existing = existingByKey.get(seed.key);
+    if (existing) {
+      const safeCurrent = clampAttributeRating(existing.currentValue);
+      const safeMaxCap = Math.min(
+        99,
+        Math.max(safeCurrent, clampAttributeRating(existing.maxCap ?? seed.maxCap)),
+      );
+      const safePotential = Math.min(
+        safeMaxCap,
+        Math.max(
+          safeCurrent,
+          clampAttributeRating(existing.potentialValue ?? Math.max(safeCurrent, seed.potentialValue)),
+        ),
+      );
+      const safeStarting = clampAttributeRating(existing.startingValue ?? seed.startingValue);
+      const safeHistory =
+        Array.isArray(existing.history) && existing.history.length > 0
+          ? existing.history.slice(-25).map((item) => {
+              const rawVal = Number(item.value ?? safeCurrent);
+              const rawDelta = Number(item.delta ?? 0);
+              return {
+                date: String(item.date || todayDate).slice(0, 20).padEnd(4, '0'),
+                value: clampAttributeRating(Number.isFinite(rawVal) ? rawVal : safeCurrent),
+                delta: Number.isFinite(rawDelta)
+                  ? Math.max(-75, Math.min(75, Math.round(rawDelta)))
+                  : 0,
+                source: String(item.source || 'Profile History').slice(0, 80) || 'Profile History',
+              };
+            })
+          : [{ date: todayDate, value: safeCurrent, delta: 0, source: 'Migrated Profile' }];
+
+      const safeLastUpdatedDate = String(existing.lastUpdatedDate || todayDate).slice(0, 20);
+      const updatedAttr: AttributeRecord = {
+        ...existing,
+        currentValue: safeCurrent,
+        startingValue: safeStarting,
+        potentialValue: safePotential,
+        maxCap: safeMaxCap,
+        history: safeHistory,
+        lastUpdatedDate: safeLastUpdatedDate,
+      };
+      finalAttributes.push(updatedAttr);
+      if (attrsNeedingMetadata.some((m) => m.id === existing.id)) {
+        batch.update(doc(db, 'careers', career.id, 'attributes', existing.id), {
+          currentValue: safeCurrent,
+          startingValue: safeStarting,
+          potentialValue: safePotential,
+          maxCap: safeMaxCap,
+          history: safeHistory,
+          lastUpdatedDate: safeLastUpdatedDate,
+          updatedAt: now,
+        });
+      }
+    } else {
+      const docId = `attr_${seed.key}`;
+      const newAttr: AttributeRecord = {
+        id: docId,
+        careerId: career.id,
+        ownerId: uid,
+        category: seed.category,
+        key: seed.key,
+        label: seed.label,
+        currentValue: seed.currentValue,
+        startingValue: seed.startingValue,
+        potentialValue: seed.potentialValue,
+        maxCap: seed.maxCap,
+        history: [
+          {
+            date: todayDate,
+            value: seed.currentValue,
+            delta: 0,
+            source: 'Phase 3 Expansion',
+          },
+        ],
+        lastUpdatedDate: todayDate,
+        createdAt: now,
+        updatedAt: now,
+      };
+      finalAttributes.push(newAttr);
+      batch.set(doc(db, 'careers', career.id, 'attributes', docId), newAttr);
+    }
+  }
+
+  // Remove legacy combined 'speed_agility' record once split into speed + agility
+  const legacySpeedAgility = existingByKey.get('speed_agility');
+  if (legacySpeedAgility) {
+    batch.delete(doc(db, 'careers', career.id, 'attributes', legacySpeedAgility.id));
+  }
+
+  // Hydrate badges (update existing legacy ones + seed missing up to 30)
+  for (const existingBadge of badges) {
+    const def = resolveBadgeDefinition(existingBadge);
+    if (def && badgesNeedingSync.some((b) => b.id === existingBadge.id)) {
+      const evalRes = evaluateBadgeProgress({
+        definition: def,
+        attributes: finalAttributes,
+        games,
+        position: pos,
+        archetypeName: archetype,
+      });
+      batch.update(doc(db, 'careers', career.id, 'badges', existingBadge.id), {
+        key: def.key,
+        description: def.description.slice(0, 240),
+        tier: evalRes.tier,
+        maxTier: evalRes.maxTier,
+        progressPct: Math.min(100, Math.max(0, Math.round(evalRes.progressPct))),
+        updatedAt: now,
+      });
+    }
+  }
+
+  for (const badgeDef of missingBadges) {
+    const evalRes = evaluateBadgeProgress({
+      definition: badgeDef,
+      attributes: finalAttributes,
+      games,
+      position: pos,
+      archetypeName: archetype,
+    });
+    const docId = `bdg_${badgeDef.key}`;
+    const newBadge: BadgeRecord = {
+      id: docId,
+      careerId: career.id,
+      ownerId: uid,
+      key: badgeDef.key,
+      name: badgeDef.name,
+      category: badgeDef.category,
+      description: badgeDef.description.slice(0, 240),
+      tier: evalRes.tier,
+      maxTier: evalRes.maxTier,
+      progressPct: Math.min(100, Math.max(0, Math.round(evalRes.progressPct))),
+      createdAt: now,
+      updatedAt: now,
+    };
+    batch.set(doc(db, 'careers', career.id, 'badges', docId), newBadge);
+  }
+
+  const computedOvr = calculateOverallRating(finalAttributes, pos, archetype);
+  const computedPotOvr = calculatePotentialOverallRating(finalAttributes, pos, archetype);
+
+  for (const tpl of missingObjectives) {
+    const docId = `obj_${tpl.key}`;
+    const rawVal = Math.round(
+      tpl.computeCurrent({
+        games,
+        attributes: finalAttributes,
+        trainingSessions,
+        overallRating: computedOvr,
+      }),
+    );
+    const objDoc: DevelopmentObjectiveRecord = {
+      id: docId,
+      careerId: career.id,
+      ownerId: uid,
+      key: tpl.key,
+      title: tpl.title,
+      description: tpl.description,
+      category: tpl.category,
+      targetValue: tpl.targetValue,
+      currentValue: Math.min(tpl.targetValue, Math.max(0, rawVal)),
+      xpReward: tpl.xpReward,
+      pointsReward: tpl.pointsReward,
+      completed: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    batch.set(doc(db, 'careers', career.id, 'developmentObjectives', docId), objDoc);
+  }
+
+  try {
+    await batch.commitChunked(5);
+  } catch (error) {
+    handleBatchError(error, OperationType.WRITE, `careers/${career.id} [progression subcollections]`);
+  }
+
+  const totalGameXp = games.reduce((sum, g) => sum + (Number(g.xpEarned) || 0), 0);
+  const totalTrainingXp = trainingSessions.reduce((sum, s) => sum + (Number(s.xpReward) || 0), 0);
+  const completedObjXp = developmentObjectives
+    .filter((o) => o.completed)
+    .reduce((sum, o) => sum + (Number(o.xpReward) || 0), 0);
+  const recomputedTotalXp = Math.max(
+    Number.isFinite(Number(career.xpBalance)) ? Math.round(Number(career.xpBalance)) : 0,
+    XP_CONFIG.initialCareerBonus + totalGameXp + totalTrainingXp + completedObjXp,
+  );
+  const bonusPointsFromTraining = trainingSessions.reduce((sum, s) => sum + (s.pointsGain || 0), 0);
+  const bonusPointsFromObjectives = developmentObjectives
+    .filter((o) => o.completed)
+    .reduce((sum, o) => sum + (o.pointsReward || 0), 0);
+  const progSummary = calculateLevelAndPoints(
+    recomputedTotalXp,
+    bonusPointsFromTraining + bonusPointsFromObjectives,
+    career.progressionPointsSpent ?? 0,
+  );
+
+  const safeAge = Number.isFinite(age) ? Math.max(14, Math.min(44, Math.round(age))) : 18;
+  const rawCustomRate = Number(career.customDevRate ?? 1.0);
+  const safeCustomRate = Number.isFinite(rawCustomRate)
+    ? Math.max(0.5, Math.min(1.5, Math.round(rawCustomRate * 100) / 100))
+    : 1.0;
+  const rawPrevOvr = Number(career.previousOvr ?? computedOvr);
+  const safePrevOvr = clampAttributeRating(Number.isFinite(rawPrevOvr) ? rawPrevOvr : computedOvr);
+  const rawHighestOvr = Number(career.highestOvr ?? computedOvr);
+  const safeHighestOvr = clampAttributeRating(
+    Math.max(Number.isFinite(rawHighestOvr) ? rawHighestOvr : computedOvr, computedOvr),
+  );
+  const recomputedStats = computeAggregateStats(games);
+
+  const rawHeight = String(rawSummary?.height || player?.height || "6'4\"").trim().slice(0, 16);
+  const rawWingspan = String(rawSummary?.wingspan || player?.wingspan || "6'8\"").trim().slice(0, 16);
+  const rawSecPos = String(rawSummary?.secondaryPosition || player?.secondaryPosition || 'None');
+  const sanitizedPlayerSummary: Record<string, unknown> = {
+    firstName: String(rawSummary?.firstName || player?.firstName || 'Player').trim().slice(0, 40) || 'Player',
+    lastName: String(rawSummary?.lastName || player?.lastName || 'Prospect').trim().slice(0, 40) || 'Prospect',
+    jerseyNumber: Number.isInteger(Number(rawSummary?.jerseyNumber))
+      ? Math.max(0, Math.min(99, Number(rawSummary.jerseyNumber)))
+      : 1,
+    position: pos,
+    secondaryPosition: VALID_SECONDARY_POSITIONS.has(rawSecPos) ? rawSecPos : 'None',
+    height: rawHeight.length >= 2 ? rawHeight : "6'4\"",
+    weight: Number.isInteger(Number(rawSummary?.weight))
+      ? Math.max(120, Math.min(400, Number(rawSummary.weight)))
+      : 195,
+    wingspan: rawWingspan.length >= 2 ? rawWingspan : "6'8\"",
+    dominantHand: rawSummary?.dominantHand === 'Left' ? 'Left' : 'Right',
+    archetype,
+  };
+  if (typeof rawSummary?.portraitUrl === 'string' && rawSummary.portraitUrl.trim()) {
+    sanitizedPlayerSummary.portraitUrl = rawSummary.portraitUrl.trim().slice(0, 512);
+  }
+
+  const safeName =
+    String(career.name || `${sanitizedPlayerSummary.firstName} ${sanitizedPlayerSummary.lastName}`)
+      .trim()
+      .slice(0, 80) || 'Career Save';
+  const safeTeamName =
+    String(career.currentTeamName || workspace.currentTeam?.name || 'Prep Varsity')
+      .trim()
+      .slice(0, 80) || 'Prep Varsity';
+  const safeSeasonLabel =
+    String(career.currentSeasonLabel || workspace.currentSeason?.label || STAGE_DEFAULTS[safeStage].seasonLabel)
+      .trim()
+      .slice(0, 40) || 'Season 1';
+
+  const careerUpdatePayload: Record<string, unknown> = {
+    name: safeName,
+    archived: typeof career.archived === 'boolean' ? career.archived : false,
+    currentStage: safeStage,
+    currentTeamName: safeTeamName,
+    currentSeasonLabel: safeSeasonLabel,
+    overallRating: computedOvr,
+    previousOvr: safePrevOvr,
+    highestOvr: safeHighestOvr,
+    potentialOvr: Math.max(computedOvr, computedPotOvr),
+    xpBalance: Math.min(100000000, progSummary.xpBalance),
+    progressionLevel: Math.min(99, Math.max(1, progSummary.progressionLevel)),
+    progressionXpIntoLevel: Math.max(0, progSummary.progressionXpIntoLevel),
+    progressionXpForNextLevel: Math.max(100, progSummary.progressionXpForNextLevel),
+    progressionPoints: Math.min(100000, progSummary.availableProgressionPoints),
+    progressionPointsSpent: Math.min(100000, progSummary.progressionPointsSpent),
+    developmentProfile: devProfile,
+    developmentStage: devStage,
+    age: safeAge,
+    customDevRate: safeCustomRate,
+    playerSummary: sanitizedPlayerSummary,
+    careerStatsSummary: recomputedStats.careerStatsSummary,
+    lastProgressionAt: String(career.lastProgressionAt || todayDate).slice(0, 40) || todayDate,
+    updatedAt: now,
+  };
+
+  if (isValidSafeId(career.currentTeamId)) {
+    careerUpdatePayload.currentTeamId = career.currentTeamId;
+  } else if (workspace.currentTeam && isValidSafeId(workspace.currentTeam.id)) {
+    careerUpdatePayload.currentTeamId = workspace.currentTeam.id;
+  } else if ('currentTeamId' in rawCareerRecord && rawCareerRecord.currentTeamId !== null) {
+    careerUpdatePayload.currentTeamId = deleteField();
+  }
+
+  if (isValidSafeId(career.currentSeasonId)) {
+    careerUpdatePayload.currentSeasonId = career.currentSeasonId;
+  } else if (workspace.currentSeason && isValidSafeId(workspace.currentSeason.id)) {
+    careerUpdatePayload.currentSeasonId = workspace.currentSeason.id;
+  } else if ('currentSeasonId' in rawCareerRecord && rawCareerRecord.currentSeasonId !== null) {
+    careerUpdatePayload.currentSeasonId = deleteField();
+  }
+
+  if (!isValidFirestoreTimestamp(career.createdAt)) {
+    careerUpdatePayload.createdAt = now;
+  }
+
+  for (const unknownKey of unknownCareerKeys) {
+    careerUpdatePayload[unknownKey] = deleteField();
+  }
+
+  try {
+    await updateDoc(doc(db, 'careers', career.id), careerUpdatePayload);
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `careers/${career.id}`);
   }
 }
 
@@ -530,27 +1299,253 @@ function buildGameRecordPayload(
   return { payload: draftGame, brokenRecordsCount: broken.length };
 }
 
+function appendBadgesAndObjectivesSync(params: {
+  uid: string;
+  career: Career;
+  attributes: AttributeRecord[];
+  badges: BadgeRecord[];
+  games: GameRecord[];
+  trainingSessions: TrainingSessionRecord[];
+  developmentObjectives: DevelopmentObjectiveRecord[];
+  overallRating: number;
+  eventDate: string;
+  sourceLabel: string;
+  gameId?: string;
+  trainingSessionId?: string;
+  batch: BatchQueue | ReturnType<typeof writeBatch>;
+  now: unknown;
+}): { additionalObjectiveXp: number; additionalObjectivePoints: number } {
+  const {
+    uid,
+    career,
+    attributes,
+    badges,
+    games,
+    trainingSessions,
+    developmentObjectives,
+    overallRating,
+    eventDate,
+    sourceLabel,
+    gameId,
+    trainingSessionId,
+    batch,
+    now,
+  } = params;
+
+  const pos = career.playerSummary.position;
+  const archetype = career.playerSummary.archetype;
+
+  // Evaluate badges
+  for (const badge of badges) {
+    const def = resolveBadgeDefinition(badge);
+    if (!def) continue;
+
+    const evalRes = evaluateBadgeProgress({
+      definition: def,
+      attributes,
+      games,
+      position: pos,
+      archetypeName: archetype,
+    });
+
+    if (
+      evalRes.tier !== badge.tier ||
+      evalRes.progressPct !== (badge.progressPct ?? 0) ||
+      evalRes.maxTier !== badge.maxTier
+    ) {
+      const updatePayload: Record<string, unknown> = {
+        key: def.key,
+        description: def.description.slice(0, 240),
+        tier: evalRes.tier,
+        maxTier: evalRes.maxTier,
+        progressPct: Math.min(100, Math.max(0, Math.round(evalRes.progressPct))),
+        updatedAt: now,
+      };
+      if (evalRes.tier !== 'Locked' && badge.tier === 'Locked') {
+        updatePayload.unlockedAtLabel = eventDate;
+      }
+      batch.update(doc(db, 'careers', career.id, 'badges', badge.id), updatePayload);
+
+      const tierDiff = compareBadgeTier(evalRes.tier, badge.tier);
+      if (tierDiff > 0) {
+        const histId = generateSafeId('ph');
+        const eventType = badge.tier === 'Locked' ? 'badge_unlock' : 'badge_upgrade';
+        const histRecord: ProgressionHistoryRecord = {
+          id: histId,
+          careerId: career.id,
+          ownerId: uid,
+          eventDate,
+          eventType,
+          title: `${def.name} ${badge.tier === 'Locked' ? 'Unlocked' : 'Upgraded'}`.slice(0, 100),
+          previousValue: badge.tier,
+          newValue: evalRes.tier,
+          source: sourceLabel.slice(0, 120),
+          badgeKey: def.key,
+          ...(gameId ? { gameId } : {}),
+          ...(trainingSessionId ? { trainingSessionId } : {}),
+          createdAt: now,
+        };
+        batch.set(doc(db, 'careers', career.id, 'progressionHistory', histId), histRecord);
+      }
+    }
+  }
+
+  // Evaluate objectives (only update non-completed docs per terminal rule)
+  const objResults = evaluateObjectivesProgress({
+    existingObjectives: developmentObjectives,
+    games,
+    attributes,
+    trainingSessions,
+    overallRating,
+  });
+
+  const existingObjMap = new Map(developmentObjectives.map((o) => [o.key, o]));
+  let additionalObjectiveXp = 0;
+  let additionalObjectivePoints = 0;
+
+  for (const res of objResults) {
+    const existing = existingObjMap.get(res.key);
+    if (!existing || existing.completed) continue;
+
+    if (res.newlyCompleted) {
+      additionalObjectiveXp += res.xpReward;
+      additionalObjectivePoints += res.pointsReward;
+
+      batch.update(doc(db, 'careers', career.id, 'developmentObjectives', existing.id), {
+        currentValue: res.currentValue,
+        completed: true,
+        completedAtLabel: eventDate,
+        updatedAt: now,
+      });
+
+      const txId = generateSafeId('xpt');
+      const objTx: XpTransactionRecord = {
+        id: txId,
+        careerId: career.id,
+        ownerId: uid,
+        type: 'objective_award',
+        amount: res.xpReward,
+        source: `Objective · ${res.title}`.slice(0, 80),
+        notes: `Awarded +${res.xpReward} XP and +${res.pointsReward} progression points`,
+        createdAt: now,
+      };
+      batch.set(doc(db, 'careers', career.id, 'xpTransactions', txId), objTx);
+
+      const histId = generateSafeId('ph');
+      const objHist: ProgressionHistoryRecord = {
+        id: histId,
+        careerId: career.id,
+        ownerId: uid,
+        eventDate,
+        eventType: 'objective_completed',
+        title: `Objective Completed: ${res.title}`.slice(0, 100),
+        previousValue: 'In Progress',
+        newValue: `+${res.xpReward} XP · +${res.pointsReward} PTS`,
+        source: sourceLabel.slice(0, 120),
+        createdAt: now,
+      };
+      batch.set(doc(db, 'careers', career.id, 'progressionHistory', histId), objHist);
+    } else if (res.currentValue !== existing.currentValue) {
+      batch.update(doc(db, 'careers', career.id, 'developmentObjectives', existing.id), {
+        currentValue: res.currentValue,
+        completed: false,
+        updatedAt: now,
+      });
+    }
+  }
+
+  return { additionalObjectiveXp, additionalObjectivePoints };
+}
+
 async function applyCareerAggregateRecompute(
   uid: string,
-  career: Career,
+  workspace: CareerWorkspaceData,
   allGamesAfterChange: GameRecord[],
-  seasons: SeasonRecord[],
-  teams: TeamRecord[],
-  existingAchievements: AchievementRecord[],
-  batch: ReturnType<typeof writeBatch>,
+  batch: BatchQueue,
   now: unknown,
+  eventContext: { eventDate: string; sourceLabel: string; gameId?: string },
 ) {
+  const { career, seasons, teams, achievements, attributes, badges, trainingSessions, developmentObjectives } =
+    workspace;
+
   const careerStats = computeAggregateStats(allGamesAfterChange);
+  const recomputedOvr = calculateOverallRating(
+    attributes,
+    career.playerSummary.position,
+    career.playerSummary.archetype,
+  );
+  const recomputedPotOvr = calculatePotentialOverallRating(
+    attributes,
+    career.playerSummary.position,
+    career.playerSummary.archetype,
+  );
+
+  const { additionalObjectiveXp, additionalObjectivePoints } = appendBadgesAndObjectivesSync({
+    uid,
+    career,
+    attributes,
+    badges,
+    games: allGamesAfterChange,
+    trainingSessions,
+    developmentObjectives,
+    overallRating: recomputedOvr,
+    eventDate: eventContext.eventDate,
+    sourceLabel: eventContext.sourceLabel,
+    gameId: eventContext.gameId,
+    batch,
+    now,
+  });
+
   const totalGameXp = allGamesAfterChange.reduce((sum, g) => sum + (g.xpEarned || 0), 0);
-  const progression = calculateProgressionFromXp(XP_CONFIG.initialCareerBonus + totalGameXp);
+  const totalTrainingXp = trainingSessions.reduce((sum, s) => sum + (s.xpReward || 0), 0);
+  const completedObjXp =
+    developmentObjectives
+      .filter((o) => o.completed)
+      .reduce((sum, o) => sum + (o.xpReward || 0), 0) + additionalObjectiveXp;
+
+  const totalTrainingPts = trainingSessions.reduce((sum, s) => sum + (s.pointsGain || 0), 0);
+  const completedObjPts =
+    developmentObjectives
+      .filter((o) => o.completed)
+      .reduce((sum, o) => sum + (o.pointsReward || 0), 0) + additionalObjectivePoints;
+
+  const totalXp = XP_CONFIG.initialCareerBonus + totalGameXp + totalTrainingXp + completedObjXp;
+  const prog = calculateLevelAndPoints(
+    totalXp,
+    totalTrainingPts + completedObjPts,
+    career.progressionPointsSpent ?? 0,
+  );
+
+  if (prog.progressionLevel > career.progressionLevel) {
+    const histId = generateSafeId('ph');
+    const levelHist: ProgressionHistoryRecord = {
+      id: histId,
+      careerId: career.id,
+      ownerId: uid,
+      eventDate: eventContext.eventDate,
+      eventType: 'level_up',
+      title: `Reached Progression Level ${prog.progressionLevel}`,
+      previousValue: `LVL ${career.progressionLevel}`,
+      newValue: `LVL ${prog.progressionLevel}`,
+      source: eventContext.sourceLabel.slice(0, 120),
+      ...(eventContext.gameId ? { gameId: eventContext.gameId } : {}),
+      createdAt: now,
+    };
+    batch.set(doc(db, 'careers', career.id, 'progressionHistory', histId), levelHist);
+  }
 
   batch.update(doc(db, 'careers', career.id), {
-    overallRating: career.overallRating,
-    xpBalance: progression.xpBalance,
-    progressionLevel: progression.progressionLevel,
-    progressionXpIntoLevel: progression.progressionXpIntoLevel,
-    progressionXpForNextLevel: progression.progressionXpForNextLevel,
+    overallRating: recomputedOvr,
+    highestOvr: Math.max(career.highestOvr ?? recomputedOvr, recomputedOvr),
+    potentialOvr: Math.max(recomputedOvr, recomputedPotOvr),
+    xpBalance: Math.min(100000000, prog.xpBalance),
+    progressionLevel: Math.min(99, Math.max(1, prog.progressionLevel)),
+    progressionXpIntoLevel: Math.max(0, prog.progressionXpIntoLevel),
+    progressionXpForNextLevel: Math.max(100, prog.progressionXpForNextLevel),
+    progressionPoints: Math.min(100000, prog.availableProgressionPoints),
+    progressionPointsSpent: Math.min(100000, prog.progressionPointsSpent),
     careerStatsSummary: careerStats.careerStatsSummary,
+    lastProgressionAt: eventContext.eventDate.slice(0, 40),
     updatedAt: now,
   });
 
@@ -589,7 +1584,6 @@ async function applyCareerAggregateRecompute(
     });
   }
 
-  // Sync career & season statistics snapshots
   const existingStatsSnap = await getDocs(
     query(collection(db, 'careers', career.id, 'statistics'), where('ownerId', '==', uid), limit(30)),
   );
@@ -657,9 +1651,8 @@ async function applyCareerAggregateRecompute(
     upsertStatDoc(`stat_${season.id}`, 'season', seasonAgg, season.id);
   }
 
-  // Sync deterministic milestone achievements
   const ascendingGames = sortGamesAscending(allGamesAfterChange);
-  const existingAchMap = new Map(existingAchievements.map((a) => [a.id, a]));
+  const existingAchMap = new Map(achievements.map((a) => [a.id, a]));
 
   for (const rule of MILESTONE_RULES) {
     const qualifyingGame = ascendingGames.find((g) => rule.matches(g));
@@ -680,15 +1673,6 @@ async function applyCareerAggregateRecompute(
       batch.set(doc(db, 'careers', career.id, 'achievements', rule.id), achPayload);
     } else if (!qualifyingGame && existingAch) {
       batch.delete(doc(db, 'careers', career.id, 'achievements', rule.id));
-    } else if (
-      qualifyingGame &&
-      existingAch &&
-      existingAch.gameId &&
-      !allGamesAfterChange.some((g) => g.id === existingAch.gameId)
-    ) {
-      // Previous qualifying game was deleted, but another game still qualifies:
-      // Since achievements allow delete+create (no update), replace cleanly in next batch if needed,
-      // or leave unlocked since milestone remains valid across remaining games.
     }
   }
 }
@@ -705,7 +1689,6 @@ export async function createGameEntry(
     throw new Error(firstErr);
   }
 
-  // Guard against duplicate submission if preallocated ID already exists
   const existingDoc = await getDoc(
     doc(db, 'careers', workspace.career.id, 'games', preallocatedGameId),
   );
@@ -736,27 +1719,29 @@ export async function createGameEntry(
     createdAt: now,
   };
 
-  const batch = writeBatch(db);
+  const batch = new BatchQueue();
   batch.set(doc(db, 'careers', workspace.career.id, 'games', newGame.id), newGame);
   batch.set(doc(db, 'careers', workspace.career.id, 'xpTransactions', txId), xpTx);
 
   const allGamesAfter = [newGame, ...workspace.games];
   await applyCareerAggregateRecompute(
     uid,
-    workspace.career,
+    workspace,
     allGamesAfter,
-    workspace.seasons,
-    workspace.teams,
-    workspace.achievements,
     batch,
     now,
+    {
+      eventDate: newGame.gameDate || getTodayDateString(),
+      sourceLabel: `Game vs ${newGame.opponent}`,
+      gameId: newGame.id,
+    },
   );
 
   try {
-    await batch.commit();
+    await batch.commitChunked(5);
     return newGame;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `careers/${workspace.career.id}/games/${newGame.id}`);
+    handleBatchError(error, OperationType.WRITE, `careers/${workspace.career.id}/games/${newGame.id}`);
   }
 }
 
@@ -824,11 +1809,9 @@ export async function updateGameEntry(
     playedAt: recomputed.playedAt,
     updatedAt: now,
   };
-  if (recomputed.notes) {
-    updateFields.notes = recomputed.notes;
-  }
+  updateFields.notes = recomputed.notes || '';
 
-  const batch = writeBatch(db);
+  const batch = new BatchQueue();
   batch.update(doc(db, 'careers', workspace.career.id, 'games', existingGame.id), updateFields);
 
   const xpDelta = recomputed.xpEarned - existingGame.xpEarned;
@@ -851,20 +1834,22 @@ export async function updateGameEntry(
   const allGamesAfter = [recomputed, ...otherGames];
   await applyCareerAggregateRecompute(
     uid,
-    workspace.career,
+    workspace,
     allGamesAfter,
-    workspace.seasons,
-    workspace.teams,
-    workspace.achievements,
     batch,
     now,
+    {
+      eventDate: recomputed.gameDate || getTodayDateString(),
+      sourceLabel: `Edited Game vs ${recomputed.opponent}`,
+      gameId: existingGame.id,
+    },
   );
 
   try {
-    await batch.commit();
+    await batch.commitChunked(5);
     return recomputed;
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `careers/${workspace.career.id}/games/${existingGame.id}`);
+    handleBatchError(error, OperationType.UPDATE, `careers/${workspace.career.id}/games/${existingGame.id}`);
   }
 }
 
@@ -874,7 +1859,7 @@ export async function deleteGameEntry(
   targetGame: GameRecord,
 ): Promise<void> {
   const now = serverTimestamp();
-  const batch = writeBatch(db);
+  const batch = new BatchQueue();
 
   batch.delete(doc(db, 'careers', workspace.career.id, 'games', targetGame.id));
 
@@ -897,19 +1882,451 @@ export async function deleteGameEntry(
   const remainingGames = workspace.games.filter((g) => g.id !== targetGame.id);
   await applyCareerAggregateRecompute(
     uid,
-    workspace.career,
+    workspace,
     remainingGames,
-    workspace.seasons,
-    workspace.teams,
-    workspace.achievements,
     batch,
     now,
+    {
+      eventDate: getTodayDateString(),
+      sourceLabel: `Removed Game vs ${targetGame.opponent}`,
+      gameId: targetGame.id,
+    },
   );
 
   try {
-    await batch.commit();
+    await batch.commitChunked(5);
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `careers/${workspace.career.id}/games/${targetGame.id}`);
+    handleBatchError(error, OperationType.DELETE, `careers/${workspace.career.id}/games/${targetGame.id}`);
+  }
+}
+
+export async function upgradePlayerAttribute(
+  uid: string,
+  workspace: CareerWorkspaceData,
+  attributeKey: AttributeKey,
+): Promise<{ newValue: number; newOvr: number; cost: number }> {
+  const { career, attributes, games, trainingSessions, developmentObjectives, badges } = workspace;
+  const targetAttr = attributes.find((a) => a.key === attributeKey);
+  if (!targetAttr) {
+    throw new Error('Attribute record not found.');
+  }
+
+  const bounds = validateAttributeBounds(targetAttr, targetAttr.currentValue + 1);
+  if (!bounds.valid) {
+    throw new Error(bounds.reason || 'Attribute ceiling reached.');
+  }
+
+  const bonusPts =
+    trainingSessions.reduce((sum, s) => sum + (s.pointsGain || 0), 0) +
+    developmentObjectives.filter((o) => o.completed).reduce((sum, o) => sum + (o.pointsReward || 0), 0);
+  const currentProg = calculateLevelAndPoints(
+    career.xpBalance,
+    bonusPts,
+    career.progressionPointsSpent ?? 0,
+  );
+
+  const serverRes = await validateAttributeUpgradeOnServer({
+    position: career.playerSummary.position,
+    archetypeName: career.playerSummary.archetype,
+    attributeKey,
+    developmentProfile: career.developmentProfile || 'normal_developer',
+    developmentStage: career.developmentStage || 'Prospect',
+    availablePoints: currentProg.availableProgressionPoints,
+    attributes,
+  });
+
+  const now = serverTimestamp();
+  const todayDate = getTodayDateString();
+  const batch = new BatchQueue();
+
+  const updatedHistory = appendAttributeHistory(targetAttr.history, {
+    date: todayDate,
+    value: serverRes.newValue,
+    delta: 1,
+    source: `Point Allocation (-${serverRes.cost} pts)`,
+  });
+
+  batch.update(doc(db, 'careers', career.id, 'attributes', targetAttr.id), {
+    currentValue: serverRes.newValue,
+    lastUpdatedDate: todayDate,
+    history: updatedHistory,
+    updatedAt: now,
+  });
+
+  const updatedAttributes = attributes.map((a) =>
+    a.id === targetAttr.id ? { ...a, currentValue: serverRes.newValue } : a,
+  );
+
+  const attrHistId = generateSafeId('ph');
+  const attrHist: ProgressionHistoryRecord = {
+    id: attrHistId,
+    careerId: career.id,
+    ownerId: uid,
+    eventDate: todayDate,
+    eventType: 'attribute_upgrade',
+    title: `${targetAttr.label} Upgraded`.slice(0, 100),
+    previousValue: `${targetAttr.currentValue}`,
+    newValue: `${serverRes.newValue}`,
+    source: `Progression Points (-${serverRes.cost} PTS)`,
+    attributeKey,
+    createdAt: now,
+  };
+  batch.set(doc(db, 'careers', career.id, 'progressionHistory', attrHistId), attrHist);
+
+  if (serverRes.newOvr !== career.overallRating) {
+    const ovrHistId = generateSafeId('ph');
+    const ovrHist: ProgressionHistoryRecord = {
+      id: ovrHistId,
+      careerId: career.id,
+      ownerId: uid,
+      eventDate: todayDate,
+      eventType: 'ovr_change',
+      title: `Overall Rating Increased to ${serverRes.newOvr}`,
+      previousValue: `${career.overallRating} OVR`,
+      newValue: `${serverRes.newOvr} OVR`,
+      source: `${targetAttr.label} upgrade`,
+      attributeKey,
+      createdAt: now,
+    };
+    batch.set(doc(db, 'careers', career.id, 'progressionHistory', ovrHistId), ovrHist);
+  }
+
+  const { additionalObjectiveXp, additionalObjectivePoints } = appendBadgesAndObjectivesSync({
+    uid,
+    career,
+    attributes: updatedAttributes,
+    badges,
+    games,
+    trainingSessions,
+    developmentObjectives,
+    overallRating: serverRes.newOvr,
+    eventDate: todayDate,
+    sourceLabel: `${targetAttr.label} Upgrade`,
+    batch,
+    now,
+  });
+
+  const nextSpent = currentProg.progressionPointsSpent + serverRes.cost;
+  const finalProg = calculateLevelAndPoints(
+    career.xpBalance + additionalObjectiveXp,
+    bonusPts + additionalObjectivePoints,
+    nextSpent,
+  );
+
+  batch.update(doc(db, 'careers', career.id), {
+    overallRating: serverRes.newOvr,
+    previousOvr: career.overallRating,
+    highestOvr: Math.max(career.highestOvr ?? career.overallRating, serverRes.newOvr),
+    potentialOvr: Math.max(serverRes.newOvr, serverRes.potentialOvr),
+    xpBalance: finalProg.xpBalance,
+    progressionLevel: finalProg.progressionLevel,
+    progressionXpIntoLevel: finalProg.progressionXpIntoLevel,
+    progressionXpForNextLevel: finalProg.progressionXpForNextLevel,
+    progressionPoints: finalProg.availableProgressionPoints,
+    progressionPointsSpent: nextSpent,
+    lastProgressionAt: todayDate,
+    updatedAt: now,
+  });
+
+  try {
+    await batch.commitChunked(5);
+    return { newValue: serverRes.newValue, newOvr: serverRes.newOvr, cost: serverRes.cost };
+  } catch (error) {
+    handleBatchError(error, OperationType.UPDATE, `careers/${career.id}/attributes/${targetAttr.id}`);
+  }
+}
+
+export async function completePlayerTraining(
+  uid: string,
+  workspace: CareerWorkspaceData,
+  drillKey: string,
+): Promise<TrainingSessionRecord> {
+  const drill = getTrainingDrillByKey(drillKey);
+  if (!drill) {
+    throw new Error('Selected training drill was not found.');
+  }
+
+  const { career, attributes, trainingSessions, games, developmentObjectives, badges } = workspace;
+  const targetAttr = attributes.find((a) => a.key === drill.targetAttributeKey);
+
+  const serverRes = await validateTrainingSessionOnServer({
+    drillKey,
+    position: career.playerSummary.position,
+    archetypeName: career.playerSummary.archetype,
+    developmentProfile: career.developmentProfile || 'normal_developer',
+    developmentStage: career.developmentStage || 'Prospect',
+    age: career.age ?? 18,
+    customDevRate: career.customDevRate ?? 1.0,
+    attributes,
+    recentSessions: trainingSessions,
+  });
+
+  const now = serverTimestamp();
+  const sessionId = generateSafeId('tsn');
+  const sessionDoc: TrainingSessionRecord = {
+    id: sessionId,
+    careerId: career.id,
+    ownerId: uid,
+    drillKey: drill.drillKey,
+    sessionName: drill.sessionName.slice(0, 80),
+    category: drill.category,
+    targetAttributeKey: drill.targetAttributeKey,
+    targetAttributeLabel: drill.targetAttributeLabel,
+    difficulty: drill.difficulty,
+    durationMinutes: drill.durationMinutes,
+    xpReward: serverRes.xpReward,
+    attributeGain: serverRes.attributeGain,
+    pointsGain: serverRes.pointsGain,
+    status: 'completed',
+    completedDate: serverRes.completedDate,
+    completedAtMs: serverRes.completedAtMs,
+    createdAt: now,
+  };
+
+  const txId = generateSafeId('xpt');
+  const xpTx: XpTransactionRecord = {
+    id: txId,
+    careerId: career.id,
+    ownerId: uid,
+    trainingSessionId: sessionId,
+    type: 'training_award',
+    amount: serverRes.xpReward,
+    source: `Training · ${drill.sessionName}`.slice(0, 80),
+    notes: `+${serverRes.xpReward} XP · ${drill.targetAttributeLabel} +${serverRes.attributeGain}`.slice(0, 200),
+    createdAt: now,
+  };
+
+  const batch = new BatchQueue();
+  batch.set(doc(db, 'careers', career.id, 'trainingSessions', sessionId), sessionDoc);
+  batch.set(doc(db, 'careers', career.id, 'xpTransactions', txId), xpTx);
+
+  let updatedAttributes = attributes;
+  if (targetAttr && serverRes.attributeGain > 0) {
+    const newVal = clampAttributeRating(serverRes.newAttributeValue);
+    const updatedHist = appendAttributeHistory(targetAttr.history, {
+      date: serverRes.completedDate,
+      value: newVal,
+      delta: serverRes.attributeGain,
+      source: drill.sessionName.slice(0, 80),
+    });
+    batch.update(doc(db, 'careers', career.id, 'attributes', targetAttr.id), {
+      currentValue: newVal,
+      lastUpdatedDate: serverRes.completedDate,
+      history: updatedHist,
+      updatedAt: now,
+    });
+    updatedAttributes = attributes.map((a) =>
+      a.id === targetAttr.id ? { ...a, currentValue: newVal } : a,
+    );
+
+    const attrHistId = generateSafeId('ph');
+    const attrHist: ProgressionHistoryRecord = {
+      id: attrHistId,
+      careerId: career.id,
+      ownerId: uid,
+      eventDate: serverRes.completedDate,
+      eventType: 'attribute_upgrade',
+      title: `${targetAttr.label} Improved via Training`.slice(0, 100),
+      previousValue: `${targetAttr.currentValue}`,
+      newValue: `${newVal}`,
+      source: drill.sessionName.slice(0, 120),
+      trainingSessionId: sessionId,
+      attributeKey: targetAttr.key,
+      createdAt: now,
+    };
+    batch.set(doc(db, 'careers', career.id, 'progressionHistory', attrHistId), attrHist);
+  }
+
+  const trHistId = generateSafeId('ph');
+  const trHist: ProgressionHistoryRecord = {
+    id: trHistId,
+    careerId: career.id,
+    ownerId: uid,
+    eventDate: serverRes.completedDate,
+    eventType: 'training_completed',
+    title: drill.sessionName.slice(0, 100),
+    previousValue: drill.category,
+    newValue: `+${serverRes.xpReward} XP${serverRes.attributeGain > 0 ? ` · +${serverRes.attributeGain} ${drill.targetAttributeLabel}` : ''}`.slice(0, 60),
+    source: `${drill.difficulty} Drill (${drill.durationMinutes} min)`,
+    trainingSessionId: sessionId,
+    attributeKey: drill.targetAttributeKey,
+    createdAt: now,
+  };
+  batch.set(doc(db, 'careers', career.id, 'progressionHistory', trHistId), trHist);
+
+  if (serverRes.newOvr !== career.overallRating) {
+    const ovrHistId = generateSafeId('ph');
+    const ovrHist: ProgressionHistoryRecord = {
+      id: ovrHistId,
+      careerId: career.id,
+      ownerId: uid,
+      eventDate: serverRes.completedDate,
+      eventType: 'ovr_change',
+      title: `Overall Rating Increased to ${serverRes.newOvr}`,
+      previousValue: `${career.overallRating} OVR`,
+      newValue: `${serverRes.newOvr} OVR`,
+      source: drill.sessionName.slice(0, 120),
+      trainingSessionId: sessionId,
+      createdAt: now,
+    };
+    batch.set(doc(db, 'careers', career.id, 'progressionHistory', ovrHistId), ovrHist);
+  }
+
+  const updatedSessions = [sessionDoc, ...trainingSessions];
+  const { additionalObjectiveXp, additionalObjectivePoints } = appendBadgesAndObjectivesSync({
+    uid,
+    career,
+    attributes: updatedAttributes,
+    badges,
+    games,
+    trainingSessions: updatedSessions,
+    developmentObjectives,
+    overallRating: serverRes.newOvr,
+    eventDate: serverRes.completedDate,
+    sourceLabel: drill.sessionName,
+    trainingSessionId: sessionId,
+    batch,
+    now,
+  });
+
+  const totalBonusPts =
+    updatedSessions.reduce((sum, s) => sum + (s.pointsGain || 0), 0) +
+    developmentObjectives.filter((o) => o.completed).reduce((sum, o) => sum + (o.pointsReward || 0), 0) +
+    additionalObjectivePoints;
+  const totalXp = career.xpBalance + serverRes.xpReward + additionalObjectiveXp;
+  const prog = calculateLevelAndPoints(totalXp, totalBonusPts, career.progressionPointsSpent ?? 0);
+
+  if (prog.progressionLevel > career.progressionLevel) {
+    const lvlHistId = generateSafeId('ph');
+    const lvlHist: ProgressionHistoryRecord = {
+      id: lvlHistId,
+      careerId: career.id,
+      ownerId: uid,
+      eventDate: serverRes.completedDate,
+      eventType: 'level_up',
+      title: `Reached Progression Level ${prog.progressionLevel}`,
+      previousValue: `LVL ${career.progressionLevel}`,
+      newValue: `LVL ${prog.progressionLevel}`,
+      source: drill.sessionName.slice(0, 120),
+      trainingSessionId: sessionId,
+      createdAt: now,
+    };
+    batch.set(doc(db, 'careers', career.id, 'progressionHistory', lvlHistId), lvlHist);
+  }
+
+  batch.update(doc(db, 'careers', career.id), {
+    overallRating: serverRes.newOvr,
+    previousOvr: career.overallRating,
+    highestOvr: Math.max(career.highestOvr ?? career.overallRating, serverRes.newOvr),
+    potentialOvr: Math.max(serverRes.newOvr, serverRes.potentialOvr),
+    xpBalance: prog.xpBalance,
+    progressionLevel: prog.progressionLevel,
+    progressionXpIntoLevel: prog.progressionXpIntoLevel,
+    progressionXpForNextLevel: prog.progressionXpForNextLevel,
+    progressionPoints: prog.availableProgressionPoints,
+    progressionPointsSpent: prog.progressionPointsSpent,
+    lastProgressionAt: serverRes.completedDate,
+    updatedAt: now,
+  });
+
+  try {
+    await batch.commitChunked(5);
+    return sessionDoc;
+  } catch (error) {
+    handleBatchError(error, OperationType.WRITE, `careers/${career.id}/trainingSessions/${sessionId}`);
+  }
+}
+
+export async function updatePlayerDevelopmentProfile(
+  uid: string,
+  workspace: CareerWorkspaceData,
+  updates: {
+    developmentProfile: DevelopmentProfile;
+    customDevRate: number;
+    age: number;
+  },
+): Promise<void> {
+  const { career, attributes, player } = workspace;
+  const serverRes = await validateDevelopmentProfileOnServer({
+    developmentProfile: updates.developmentProfile,
+    customDevRate: updates.customDevRate,
+    age: updates.age,
+    careerStage: career.currentStage,
+  });
+
+  const now = serverTimestamp();
+  const todayDate = getTodayDateString();
+  const batch = new BatchQueue();
+
+  const existingValues: Record<string, number> = {};
+  for (const attr of attributes) {
+    existingValues[attr.key] = attr.currentValue;
+  }
+
+  const targetSeeds = buildAttributeSeedMap({
+    position: career.playerSummary.position,
+    archetypeName: career.playerSummary.archetype,
+    startingStage: player?.startingStage || career.currentStage,
+    developmentProfile: serverRes.developmentProfile,
+    existingValues,
+  });
+  const seedByKey = new Map(targetSeeds.map((s) => [s.key as string, s]));
+
+  const updatedAttributes: AttributeRecord[] = attributes.map((attr) => {
+    const seed = seedByKey.get(attr.key);
+    if (!seed) return attr;
+    const nextPot = Math.min(attr.maxCap, Math.max(attr.currentValue, seed.potentialValue));
+    if (nextPot !== attr.potentialValue) {
+      batch.update(doc(db, 'careers', career.id, 'attributes', attr.id), {
+        potentialValue: nextPot,
+        updatedAt: now,
+      });
+    }
+    return { ...attr, potentialValue: nextPot };
+  });
+
+  const nextPotOvr = calculatePotentialOverallRating(
+    updatedAttributes,
+    career.playerSummary.position,
+    career.playerSummary.archetype,
+  );
+  const prevPotOvr = career.potentialOvr ?? nextPotOvr;
+
+  batch.update(doc(db, 'careers', career.id), {
+    developmentProfile: serverRes.developmentProfile,
+    customDevRate: serverRes.customDevRate,
+    age: serverRes.age,
+    developmentStage: serverRes.developmentStage,
+    potentialOvr: Math.max(career.overallRating, nextPotOvr),
+    lastProgressionAt: todayDate,
+    updatedAt: now,
+  });
+
+  const profileCfg = DEVELOPMENT_PROFILES[serverRes.developmentProfile];
+  if (
+    serverRes.developmentProfile !== career.developmentProfile ||
+    nextPotOvr !== prevPotOvr
+  ) {
+    const histId = generateSafeId('ph');
+    const potHist: ProgressionHistoryRecord = {
+      id: histId,
+      careerId: career.id,
+      ownerId: uid,
+      eventDate: todayDate,
+      eventType: 'potential_change',
+      title: `Development Profile: ${profileCfg.label}`.slice(0, 100),
+      previousValue: `${prevPotOvr} POT`,
+      newValue: `${Math.max(career.overallRating, nextPotOvr)} POT`,
+      source: `Age ${serverRes.age} · ${serverRes.developmentStage}`,
+      createdAt: now,
+    };
+    batch.set(doc(db, 'careers', career.id, 'progressionHistory', histId), potHist);
+  }
+
+  try {
+    await batch.commitChunked(5);
+  } catch (error) {
+    handleBatchError(error, OperationType.UPDATE, `careers/${career.id}`);
   }
 }
 
@@ -963,21 +2380,61 @@ export async function updatePlayerBio(
       | 'portraitUrl'
     >
   >,
+  workspaceContext?: CareerWorkspaceData | null,
 ): Promise<void> {
+  const firstName = (updates.firstName ?? player.firstName).trim().slice(0, 40);
+  const lastName = (updates.lastName ?? player.lastName).trim().slice(0, 40);
+  const country = (updates.country ?? player.country).trim().slice(0, 64);
+  const dateOfBirth = (updates.dateOfBirth ?? player.dateOfBirth).trim().slice(0, 20);
+  const highSchool = (updates.highSchool ?? player.highSchool).trim().slice(0, 80);
+  const archetype = (updates.archetype ?? player.archetype).trim().slice(0, 60);
+  const jerseyNumber = Number(updates.jerseyNumber ?? player.jerseyNumber);
+  const weight = Number(updates.weight ?? player.weight);
+  const position = updates.position ?? player.position;
+  const secondaryPosition = updates.secondaryPosition ?? player.secondaryPosition;
+
+  if (!firstName || !lastName) {
+    throw new Error('First and last name are required.');
+  }
+  if (!Number.isInteger(jerseyNumber) || jerseyNumber < 0 || jerseyNumber > 99) {
+    throw new Error('Jersey number must be a whole number between 0 and 99.');
+  }
+  if (!Number.isInteger(weight) || weight < 120 || weight > 400) {
+    throw new Error('Weight must be a whole number between 120 and 400 lbs.');
+  }
+  if (secondaryPosition === position) {
+    throw new Error('Secondary position must differ from primary position.');
+  }
+  if (country.length < 2) {
+    throw new Error('Country must be at least 2 characters.');
+  }
+  if (dateOfBirth.length < 4) {
+    throw new Error('Provide a valid date of birth.');
+  }
+  if (highSchool.length < 2) {
+    throw new Error('High school name must be at least 2 characters.');
+  }
+  if (archetype.length < 2) {
+    throw new Error('Select a valid player archetype.');
+  }
+
   const merged: PlayerRecord = {
     ...player,
     ...updates,
-    firstName: (updates.firstName ?? player.firstName).trim().slice(0, 40),
-    lastName: (updates.lastName ?? player.lastName).trim().slice(0, 40),
-    country: (updates.country ?? player.country).trim().slice(0, 64),
-    highSchool: (updates.highSchool ?? player.highSchool).trim().slice(0, 80),
-    archetype: (updates.archetype ?? player.archetype).trim().slice(0, 60),
-    jerseyNumber: Number(updates.jerseyNumber ?? player.jerseyNumber),
-    weight: Number(updates.weight ?? player.weight),
+    firstName,
+    lastName,
+    country,
+    dateOfBirth,
+    highSchool,
+    archetype,
+    jerseyNumber,
+    weight,
+    position,
+    secondaryPosition,
   };
 
   const now = serverTimestamp();
-  const batch = writeBatch(db);
+  const batch = new BatchQueue();
 
   const playerPayload: Record<string, unknown> = {
     firstName: merged.firstName,
@@ -1015,15 +2472,67 @@ export async function updatePlayerBio(
   }
 
   batch.update(doc(db, 'careers', careerId, 'players', player.id), playerPayload);
-  batch.update(doc(db, 'careers', careerId), {
+
+  const careerUpdate: Record<string, unknown> = {
     playerSummary: summaryPayload,
     updatedAt: now,
-  });
+  };
+
+  if (workspaceContext && workspaceContext.career.id === careerId) {
+    const newOvr = calculateOverallRating(
+      workspaceContext.attributes,
+      merged.position,
+      merged.archetype,
+    );
+    const newPotOvr = calculatePotentialOverallRating(
+      workspaceContext.attributes,
+      merged.position,
+      merged.archetype,
+    );
+    const nextAge = computeAgeFromDob(merged.dateOfBirth);
+    const nextStage = deriveDevelopmentStage(nextAge, workspaceContext.career.currentStage);
+
+    careerUpdate.overallRating = newOvr;
+    careerUpdate.previousOvr = workspaceContext.career.overallRating;
+    careerUpdate.highestOvr = Math.max(workspaceContext.career.highestOvr ?? newOvr, newOvr);
+    careerUpdate.potentialOvr = Math.max(newOvr, newPotOvr);
+    careerUpdate.age = nextAge;
+    careerUpdate.developmentStage = nextStage;
+
+    // Sync badge ceilings & tiers if position or archetype changed
+    if (merged.position !== player.position || merged.archetype !== player.archetype) {
+      for (const badge of workspaceContext.badges) {
+        const def = resolveBadgeDefinition(badge);
+        if (!def) continue;
+        const evalRes = evaluateBadgeProgress({
+          definition: def,
+          attributes: workspaceContext.attributes,
+          games: workspaceContext.games,
+          position: merged.position,
+          archetypeName: merged.archetype,
+        });
+        if (
+          evalRes.tier !== badge.tier ||
+          evalRes.maxTier !== badge.maxTier ||
+          evalRes.progressPct !== badge.progressPct
+        ) {
+          batch.update(doc(db, 'careers', careerId, 'badges', badge.id), {
+            tier: evalRes.tier,
+            maxTier: evalRes.maxTier,
+            progressPct: evalRes.progressPct,
+            updatedAt: now,
+          });
+        }
+      }
+    }
+  }
+
+  batch.update(doc(db, 'careers', careerId), careerUpdate);
 
   try {
-    await batch.commit();
+    await batch.commitChunked(5);
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `careers/${careerId}/players/${player.id}`);
+    handleBatchError(error, OperationType.UPDATE, `careers/${careerId}/players/${player.id}`);
   }
 }
 

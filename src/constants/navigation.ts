@@ -76,9 +76,8 @@ export const NAVIGATION_GROUPS: NavGroupConfig[] = [
         id: 'development',
         label: 'Development',
         icon: Sliders,
-        implemented: false,
-        phaseLabel: 'Phase 3 · Progression',
-        description: 'Spend earned XP on attribute tiers, physical conditioning, and signature badges.',
+        implemented: true,
+        description: '22-attribute builder, OVR calculation, 30-badge progression, training facility, and timeline.',
       },
       {
         id: 'statistics',

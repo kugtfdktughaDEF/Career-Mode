@@ -34,12 +34,16 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isOptionalId(data, key) {
+      return !(key in data) || data[key] == null || isValidId(data[key]);
+    }
+
     function isNonEmptyString(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
 
     function isOptionalString(data, key, maxLen) {
-      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
     }
 
     function isValidStage(stage) {
@@ -66,6 +70,58 @@ service cloud.firestore {
         getAfter(/databases/$(database)/documents/careers/$(careerId)).data.ownerId == request.auth.uid;
     }
 
+    function isCareerOwnerOrCreating(careerId) {
+      return isCareerOwner(careerId) || isCareerOwnerAfter(careerId);
+    }
+
+    function canGetSubdoc(careerId, docId) {
+      return isSignedIn() &&
+        isValidId(careerId) &&
+        isValidId(docId) &&
+        existing().ownerId == request.auth.uid &&
+        isCareerOwner(careerId);
+    }
+
+    function canListSubdocs(careerId) {
+      return isSignedIn() &&
+        existing().ownerId == request.auth.uid &&
+        isCareerOwner(careerId);
+    }
+
+    function canDeleteSubdoc(careerId, docId) {
+      return isVerifiedUser() &&
+        isValidId(careerId) &&
+        isValidId(docId) &&
+        existing().ownerId == request.auth.uid &&
+        isCareerOwner(careerId);
+    }
+
+    function canCreateSubdoc(careerId, docId) {
+      return isVerifiedUser() &&
+        isValidId(careerId) &&
+        isValidId(docId) &&
+        incoming().id == docId &&
+        incoming().createdAt == request.time &&
+        isCareerOwnerOrCreating(careerId);
+    }
+
+    function canCreateMutableSubdoc(careerId, docId) {
+      return canCreateSubdoc(careerId, docId) && incoming().updatedAt == request.time;
+    }
+
+    function canUpdateSubdoc(careerId, docId) {
+      return isVerifiedUser() &&
+        isValidId(careerId) &&
+        isValidId(docId) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().id == existing().id &&
+        incoming().careerId == existing().careerId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isCareerOwner(careerId);
+    }
+
     // =========================================================================
     // Entity Validation Blueprints
     // =========================================================================
@@ -86,7 +142,7 @@ service cloud.firestore {
         isNonEmptyString(data.email, 3, 254) &&
         isNonEmptyString(data.displayName, 1, 120) &&
         isOptionalString(data, 'photoURL', 512) &&
-        (!('activeCareerId' in data) || data.activeCareerId == null || isValidId(data.activeCareerId)) &&
+        isOptionalId(data, 'activeCareerId') &&
         (!('preferences' in data) || isValidUserPreferences(data.preferences)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -137,24 +193,36 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'ownerId', 'name', 'archived', 'currentStage', 'currentTeamId', 'currentTeamName',
-          'currentSeasonId', 'currentSeasonLabel', 'overallRating', 'xpBalance', 'progressionLevel',
-          'progressionXpIntoLevel', 'progressionXpForNextLevel', 'playerId',
-          'playerSummary', 'careerStatsSummary', 'createdAt', 'updatedAt'
+          'currentSeasonId', 'currentSeasonLabel', 'overallRating', 'previousOvr', 'highestOvr',
+          'potentialOvr', 'xpBalance', 'progressionLevel', 'progressionXpIntoLevel',
+          'progressionXpForNextLevel', 'progressionPoints', 'progressionPointsSpent',
+          'developmentProfile', 'developmentStage', 'age', 'customDevRate', 'lastProgressionAt',
+          'playerId', 'playerSummary', 'careerStatsSummary', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128 &&
         isNonEmptyString(data.name, 1, 80) &&
         data.archived is bool &&
         isValidStage(data.currentStage) &&
-        (!('currentTeamId' in data) || isValidId(data.currentTeamId)) &&
+        isOptionalId(data, 'currentTeamId') &&
         isNonEmptyString(data.currentTeamName, 1, 80) &&
-        (!('currentSeasonId' in data) || isValidId(data.currentSeasonId)) &&
+        isOptionalId(data, 'currentSeasonId') &&
         isNonEmptyString(data.currentSeasonLabel, 1, 40) &&
-        data.overallRating is int && data.overallRating >= 40 && data.overallRating <= 99 &&
+        data.overallRating is int && data.overallRating >= 25 && data.overallRating <= 99 &&
+        (!('previousOvr' in data) || (data.previousOvr is int && data.previousOvr >= 25 && data.previousOvr <= 99)) &&
+        (!('highestOvr' in data) || (data.highestOvr is int && data.highestOvr >= 25 && data.highestOvr <= 99)) &&
+        (!('potentialOvr' in data) || (data.potentialOvr is int && data.potentialOvr >= 25 && data.potentialOvr <= 99)) &&
         data.xpBalance is int && data.xpBalance >= 0 && data.xpBalance <= 100000000 &&
         data.progressionLevel is int && data.progressionLevel >= 1 && data.progressionLevel <= 99 &&
         data.progressionXpIntoLevel is int && data.progressionXpIntoLevel >= 0 &&
         data.progressionXpForNextLevel is int && data.progressionXpForNextLevel >= 100 &&
+        (!('progressionPoints' in data) || (data.progressionPoints is int && data.progressionPoints >= 0 && data.progressionPoints <= 100000)) &&
+        (!('progressionPointsSpent' in data) || (data.progressionPointsSpent is int && data.progressionPointsSpent >= 0 && data.progressionPointsSpent <= 100000)) &&
+        (!('developmentProfile' in data) || data.developmentProfile in ['early_developer', 'normal_developer', 'late_developer', 'high_potential', 'low_potential', 'custom']) &&
+        (!('developmentStage' in data) || data.developmentStage in ['Prospect', 'Rising', 'Prime', 'Veteran']) &&
+        (!('age' in data) || (data.age is int && data.age >= 13 && data.age <= 48)) &&
+        (!('customDevRate' in data) || (data.customDevRate is number && data.customDevRate >= 0.5 && data.customDevRate <= 1.5)) &&
+        isOptionalString(data, 'lastProgressionAt', 40) &&
         isValidId(data.playerId) &&
         isValidPlayerSummary(data.playerSummary) &&
         isValidCareerStatsSummary(data.careerStatsSummary) &&
@@ -271,10 +339,10 @@ service cloud.firestore {
         isValidId(data.id) &&
         data.careerId == careerId &&
         data.ownerId == request.auth.uid &&
-        (!('playerId' in data) || isValidId(data.playerId)) &&
+        isOptionalId(data, 'playerId') &&
         isValidId(data.seasonId) &&
         isOptionalString(data, 'seasonLabel', 40) &&
-        (!('teamId' in data) || isValidId(data.teamId)) &&
+        isOptionalId(data, 'teamId') &&
         isOptionalString(data, 'teamName', 80) &&
         isOptionalString(data, 'competition', 40) &&
         isOptionalString(data, 'gameDate', 20) &&
@@ -332,7 +400,7 @@ service cloud.firestore {
         data.careerId == careerId &&
         data.ownerId == request.auth.uid &&
         isNonEmptyString(data.scope, 1, 40) &&
-        (!('seasonId' in data) || isValidId(data.seasonId)) &&
+        isOptionalId(data, 'seasonId') &&
         data.gamesPlayed is int && data.gamesPlayed >= 0 &&
         (!('gamesStarted' in data) || (data.gamesStarted is int && data.gamesStarted >= 0)) &&
         (!('wins' in data) || (data.wins is int && data.wins >= 0)) &&
@@ -352,9 +420,23 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidAttributeHistoryItem(item) {
+      return item is map &&
+        item.keys().hasAll(['date', 'value', 'delta', 'source']) &&
+        item.keys().hasOnly(['date', 'value', 'delta', 'source']) &&
+        isNonEmptyString(item.date, 4, 20) &&
+        item.value is int && item.value >= 25 && item.value <= 99 &&
+        item.delta is int && item.delta >= -75 && item.delta <= 75 &&
+        isNonEmptyString(item.source, 1, 80);
+    }
+
     function isValidAttribute(data, careerId) {
       return data.keys().hasAll(['id', 'careerId', 'ownerId', 'category', 'key', 'label', 'currentValue', 'maxCap', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'careerId', 'ownerId', 'category', 'key', 'label', 'currentValue', 'maxCap', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'careerId', 'ownerId', 'category', 'key', 'label',
+          'currentValue', 'startingValue', 'potentialValue', 'maxCap',
+          'history', 'lastUpdatedDate', 'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.id) &&
         data.careerId == careerId &&
         data.ownerId == request.auth.uid &&
@@ -363,31 +445,135 @@ service cloud.firestore {
         isNonEmptyString(data.label, 1, 60) &&
         data.currentValue is int && data.currentValue >= 25 && data.currentValue <= 99 &&
         data.maxCap is int && data.maxCap >= 25 && data.maxCap <= 99 &&
+        data.currentValue <= data.maxCap &&
+        (!('startingValue' in data) || (data.startingValue is int && data.startingValue >= 25 && data.startingValue <= 99)) &&
+        (!('potentialValue' in data) || (data.potentialValue is int && data.potentialValue >= 25 && data.potentialValue <= data.maxCap && data.currentValue <= data.potentialValue)) &&
+        (!('history' in data) || (data.history is list && data.history.size() <= 25 && (data.history.size() == 0 || isValidAttributeHistoryItem(data.history[0])))) &&
+        isOptionalString(data, 'lastUpdatedDate', 20) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidBadge(data, careerId) {
       return data.keys().hasAll(['id', 'careerId', 'ownerId', 'name', 'category', 'tier', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'careerId', 'ownerId', 'name', 'category', 'tier', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'careerId', 'ownerId', 'key', 'name', 'category', 'description', 'tier', 'maxTier', 'progressPct', 'unlockedAtLabel', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) &&
         data.careerId == careerId &&
         data.ownerId == request.auth.uid &&
+        isOptionalString(data, 'key', 60) &&
         isNonEmptyString(data.name, 1, 60) &&
         isNonEmptyString(data.category, 1, 40) &&
-        data.tier in ['Locked', 'Bronze', 'Silver', 'Gold', 'Hall of Fame'] &&
+        isOptionalString(data, 'description', 240) &&
+        data.tier in ['Locked', 'Bronze', 'Silver', 'Gold', 'Hall of Fame', 'Legend'] &&
+        (!('maxTier' in data) || data.maxTier in ['Bronze', 'Silver', 'Gold', 'Hall of Fame', 'Legend']) &&
+        (!('progressPct' in data) || (data.progressPct is int && data.progressPct >= 0 && data.progressPct <= 100)) &&
+        isOptionalString(data, 'unlockedAtLabel', 40) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTrainingSession(data, careerId) {
+      return data.keys().hasAll([
+          'id', 'careerId', 'ownerId', 'drillKey', 'sessionName', 'category',
+          'targetAttributeKey', 'targetAttributeLabel', 'difficulty', 'durationMinutes',
+          'xpReward', 'attributeGain', 'pointsGain', 'status', 'completedDate',
+          'completedAtMs', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'careerId', 'ownerId', 'drillKey', 'sessionName', 'category',
+          'targetAttributeKey', 'targetAttributeLabel', 'difficulty', 'durationMinutes',
+          'xpReward', 'attributeGain', 'pointsGain', 'status', 'completedDate',
+          'completedAtMs', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.careerId == careerId &&
+        data.ownerId == request.auth.uid &&
+        isNonEmptyString(data.drillKey, 1, 60) &&
+        isNonEmptyString(data.sessionName, 1, 80) &&
+        isNonEmptyString(data.category, 1, 40) &&
+        isNonEmptyString(data.targetAttributeKey, 1, 40) &&
+        isNonEmptyString(data.targetAttributeLabel, 1, 60) &&
+        data.difficulty in ['Standard', 'Pro', 'Elite'] &&
+        data.durationMinutes is int && data.durationMinutes >= 5 && data.durationMinutes <= 180 &&
+        data.xpReward is int && data.xpReward >= 0 && data.xpReward <= 2000 &&
+        data.attributeGain is int && data.attributeGain >= 0 && data.attributeGain <= 5 &&
+        data.pointsGain is int && data.pointsGain >= 0 && data.pointsGain <= 5 &&
+        data.status == 'completed' &&
+        isNonEmptyString(data.completedDate, 4, 20) &&
+        data.completedAtMs is int && data.completedAtMs > 0 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidProgressionHistory(data, careerId) {
+      return data.keys().hasAll([
+          'id', 'careerId', 'ownerId', 'eventDate', 'eventType',
+          'title', 'previousValue', 'newValue', 'source', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'careerId', 'ownerId', 'eventDate', 'eventType',
+          'title', 'previousValue', 'newValue', 'source',
+          'gameId', 'trainingSessionId', 'attributeKey', 'badgeKey', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.careerId == careerId &&
+        data.ownerId == request.auth.uid &&
+        isNonEmptyString(data.eventDate, 4, 20) &&
+        data.eventType in [
+          'ovr_change', 'attribute_upgrade', 'attribute_decrease',
+          'badge_unlock', 'badge_upgrade', 'xp_gained', 'level_up',
+          'training_completed', 'potential_change', 'objective_completed'
+        ] &&
+        isNonEmptyString(data.title, 1, 100) &&
+        isNonEmptyString(data.previousValue, 1, 60) &&
+        isNonEmptyString(data.newValue, 1, 60) &&
+        isNonEmptyString(data.source, 1, 120) &&
+        isOptionalId(data, 'gameId') &&
+        isOptionalId(data, 'trainingSessionId') &&
+        isOptionalString(data, 'attributeKey', 40) &&
+        isOptionalString(data, 'badgeKey', 60) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDevelopmentObjective(data, careerId) {
+      return data.keys().hasAll([
+          'id', 'careerId', 'ownerId', 'key', 'title', 'description',
+          'category', 'targetValue', 'currentValue', 'xpReward',
+          'pointsReward', 'completed', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'careerId', 'ownerId', 'key', 'title', 'description',
+          'category', 'targetValue', 'currentValue', 'xpReward',
+          'pointsReward', 'completed', 'completedAtLabel', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.careerId == careerId &&
+        data.ownerId == request.auth.uid &&
+        isNonEmptyString(data.key, 1, 60) &&
+        isNonEmptyString(data.title, 1, 80) &&
+        isNonEmptyString(data.description, 1, 200) &&
+        isNonEmptyString(data.category, 1, 40) &&
+        data.targetValue is int && data.targetValue >= 1 && data.targetValue <= 100000 &&
+        data.currentValue is int && data.currentValue >= 0 && data.currentValue <= 100000 &&
+        data.xpReward is int && data.xpReward >= 0 && data.xpReward <= 5000 &&
+        data.pointsReward is int && data.pointsReward >= 0 && data.pointsReward <= 25 &&
+        data.completed is bool &&
+        isOptionalString(data, 'completedAtLabel', 40) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidXpTransaction(data, careerId) {
       return data.keys().hasAll(['id', 'careerId', 'ownerId', 'amount', 'source', 'createdAt']) &&
-        data.keys().hasOnly(['id', 'careerId', 'ownerId', 'gameId', 'type', 'amount', 'source', 'notes', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'careerId', 'ownerId', 'gameId', 'trainingSessionId', 'type', 'amount', 'source', 'notes', 'createdAt']) &&
         isValidId(data.id) &&
         data.careerId == careerId &&
         data.ownerId == request.auth.uid &&
-        (!('gameId' in data) || isValidId(data.gameId)) &&
-        (!('type' in data) || data.type in ['initial_bonus', 'game_award', 'game_edit_adjustment', 'game_delete_reversal']) &&
+        isOptionalId(data, 'gameId') &&
+        isOptionalId(data, 'trainingSessionId') &&
+        (!('type' in data) || data.type in [
+          'initial_bonus', 'game_award', 'game_edit_adjustment', 'game_delete_reversal',
+          'training_award', 'objective_award', 'achievement_award'
+        ]) &&
         data.amount is int && data.amount >= -1000000 && data.amount <= 1000000 &&
         isNonEmptyString(data.source, 1, 80) &&
         isOptionalString(data, 'notes', 200) &&
@@ -400,7 +586,7 @@ service cloud.firestore {
         isValidId(data.id) &&
         data.careerId == careerId &&
         data.ownerId == request.auth.uid &&
-        (!('gameId' in data) || isValidId(data.gameId)) &&
+        isOptionalId(data, 'gameId') &&
         isNonEmptyString(data.title, 1, 80) &&
         isNonEmptyString(data.description, 1, 200) &&
         isNonEmptyString(data.stage, 1, 40) &&
@@ -503,6 +689,29 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isCareerHydrationUpdate() {
+      let mutableKeys = [
+        'name', 'archived', 'currentStage', 'currentTeamId', 'currentTeamName',
+        'currentSeasonId', 'currentSeasonLabel', 'overallRating', 'previousOvr',
+        'highestOvr', 'potentialOvr', 'xpBalance', 'progressionLevel',
+        'progressionXpIntoLevel', 'progressionXpForNextLevel', 'progressionPoints',
+        'progressionPointsSpent', 'developmentProfile', 'developmentStage', 'age',
+        'customDevRate', 'playerSummary', 'careerStatsSummary', 'lastProgressionAt',
+        'createdAt', 'updatedAt'
+      ];
+      return incoming().diff(existing()).addedKeys().hasOnly(mutableKeys) &&
+        incoming().diff(existing()).changedKeys().hasOnly(mutableKeys) &&
+        !incoming().diff(existing()).removedKeys().hasAny([
+          'id', 'ownerId', 'name', 'archived', 'currentStage', 'currentTeamName',
+          'currentSeasonLabel', 'overallRating', 'previousOvr', 'highestOvr',
+          'potentialOvr', 'xpBalance', 'progressionLevel', 'progressionXpIntoLevel',
+          'progressionXpForNextLevel', 'progressionPoints', 'progressionPointsSpent',
+          'developmentProfile', 'developmentStage', 'age', 'customDevRate',
+          'lastProgressionAt', 'playerId', 'playerSummary', 'careerStatsSummary',
+          'createdAt', 'updatedAt'
+        ]);
+    }
+
     // =========================================================================
     // Collection Match Blocks (All 18 Collections)
     // =========================================================================
@@ -545,57 +754,71 @@ service cloud.firestore {
         isValidId(careerId) &&
         existing().ownerId == request.auth.uid &&
         isValidCareer(incoming()) &&
-        incoming().id == existing().id &&
+        incoming().id == careerId &&
+        (!('id' in existing()) || incoming().id == existing().id) &&
         incoming().ownerId == existing().ownerId &&
-        incoming().createdAt == existing().createdAt &&
+        (
+          (existing().createdAt is timestamp && incoming().createdAt == existing().createdAt) ||
+          ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
+        ) &&
         incoming().updatedAt == request.time && (
           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['archived', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['currentStage', 'currentTeamId', 'currentTeamName', 'currentSeasonId', 'currentSeasonLabel', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['overallRating', 'xpBalance', 'progressionLevel', 'progressionXpIntoLevel', 'progressionXpForNextLevel', 'careerStatsSummary', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['playerSummary', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'overallRating', 'previousOvr', 'highestOvr', 'potentialOvr',
+            'xpBalance', 'progressionLevel', 'progressionXpIntoLevel', 'progressionXpForNextLevel',
+            'progressionPoints', 'progressionPointsSpent', 'careerStatsSummary', 'lastProgressionAt', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'playerSummary', 'overallRating', 'previousOvr', 'highestOvr', 'potentialOvr',
+            'developmentStage', 'age', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'developmentProfile', 'developmentStage', 'age', 'customDevRate',
+            'potentialOvr', 'lastProgressionAt', 'updatedAt'
+          ]) ||
+          isCareerHydrationUpdate()
         );
       allow delete: if isVerifiedUser() && isValidId(careerId) && existing().ownerId == request.auth.uid;
 
       match /players/{playerId} {
-        allow get: if isSignedIn() && isValidId(careerId) && isValidId(playerId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(playerId) && isValidPlayer(incoming(), careerId) && incoming().id == playerId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isCareerOwnerAfter(careerId);
-        allow update: if isVerifiedUser() && isValidId(careerId) && isValidId(playerId) && existing().ownerId == request.auth.uid && isValidPlayer(incoming(), careerId) && incoming().id == existing().id && incoming().careerId == existing().careerId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isCareerOwner(careerId) && (
+        allow get: if canGetSubdoc(careerId, playerId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateMutableSubdoc(careerId, playerId) && isValidPlayer(incoming(), careerId);
+        allow update: if canUpdateSubdoc(careerId, playerId) && isValidPlayer(incoming(), careerId) && (
           incoming().diff(existing()).affectedKeys().hasOnly(['jerseyNumber', 'portraitUrl', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['firstName', 'lastName', 'jerseyNumber', 'position', 'secondaryPosition', 'height', 'weight', 'wingspan', 'dominantHand', 'country', 'dateOfBirth', 'highSchool', 'archetype', 'portraitUrl', 'updatedAt'])
         );
-        allow delete: if isVerifiedUser() && isValidId(careerId) && isValidId(playerId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
+        allow delete: if canDeleteSubdoc(careerId, playerId);
       }
 
       match /teams/{teamId} {
-        allow get: if isSignedIn() && isValidId(careerId) && isValidId(teamId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(teamId) && isValidTeam(incoming(), careerId) && incoming().id == teamId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isCareerOwnerAfter(careerId);
-        allow update: if isVerifiedUser() && isValidId(careerId) && isValidId(teamId) && existing().ownerId == request.auth.uid && isValidTeam(incoming(), careerId) && incoming().id == existing().id && incoming().careerId == existing().careerId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isCareerOwner(careerId) && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['wins', 'losses', 'isCurrent', 'updatedAt'])
-        );
-        allow delete: if isVerifiedUser() && isValidId(careerId) && isValidId(teamId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
+        allow get: if canGetSubdoc(careerId, teamId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateMutableSubdoc(careerId, teamId) && isValidTeam(incoming(), careerId);
+        allow update: if canUpdateSubdoc(careerId, teamId) && isValidTeam(incoming(), careerId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['wins', 'losses', 'isCurrent', 'updatedAt']);
+        allow delete: if canDeleteSubdoc(careerId, teamId);
       }
 
       match /seasons/{seasonId} {
-        allow get: if isSignedIn() && isValidId(careerId) && isValidId(seasonId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(seasonId) && isValidSeason(incoming(), careerId) && incoming().id == seasonId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isCareerOwnerAfter(careerId);
-        allow update: if isVerifiedUser() && isValidId(careerId) && isValidId(seasonId) && existing().ownerId == request.auth.uid && isValidSeason(incoming(), careerId) && incoming().id == existing().id && incoming().careerId == existing().careerId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isCareerOwner(careerId) && (
+        allow get: if canGetSubdoc(careerId, seasonId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateMutableSubdoc(careerId, seasonId) && isValidSeason(incoming(), careerId);
+        allow update: if canUpdateSubdoc(careerId, seasonId) && isValidSeason(incoming(), careerId) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'isCurrent', 'gamesPlayed', 'gamesStarted', 'wins', 'losses',
             'ppg', 'rpg', 'apg', 'spg', 'bpg', 'fgPct', 'threePct', 'ftPct', 'updatedAt'
-          ])
-        );
-        allow delete: if isVerifiedUser() && isValidId(careerId) && isValidId(seasonId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
+          ]);
+        allow delete: if canDeleteSubdoc(careerId, seasonId);
       }
 
       match /games/{gameId} {
-        allow get: if isSignedIn() && isValidId(careerId) && isValidId(gameId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(gameId) && isValidGame(incoming(), careerId) && incoming().id == gameId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isCareerOwnerAfter(careerId);
-        allow update: if isVerifiedUser() && isValidId(careerId) && isValidId(gameId) && existing().ownerId == request.auth.uid && isValidGame(incoming(), careerId) && incoming().id == existing().id && incoming().careerId == existing().careerId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isCareerOwner(careerId) && (
+        allow get: if canGetSubdoc(careerId, gameId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateMutableSubdoc(careerId, gameId) && isValidGame(incoming(), careerId);
+        allow update: if canUpdateSubdoc(careerId, gameId) && isValidGame(incoming(), careerId) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'seasonId', 'seasonLabel', 'teamId', 'teamName', 'competition', 'gameDate',
             'homeAway', 'started', 'opponent', 'result', 'teamScore', 'opponentScore',
@@ -604,129 +827,162 @@ service cloud.firestore {
             'ftm', 'fta', 'fgPct', 'threePct', 'ftPct', 'pointsPerMinute',
             'efficiency', 'doubleDouble', 'tripleDouble', 'xpEarned', 'xpBreakdown',
             'playedAt', 'notes', 'updatedAt'
-          ])
-        );
-        allow delete: if isVerifiedUser() && isValidId(careerId) && isValidId(gameId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
+          ]);
+        allow delete: if canDeleteSubdoc(careerId, gameId);
       }
 
       match /statistics/{statId} {
-        allow get: if isSignedIn() && isValidId(careerId) && isValidId(statId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(statId) && isValidStatistic(incoming(), careerId) && incoming().id == statId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isCareerOwnerAfter(careerId);
-        allow update: if isVerifiedUser() && isValidId(careerId) && isValidId(statId) && existing().ownerId == request.auth.uid && isValidStatistic(incoming(), careerId) && incoming().id == existing().id && incoming().careerId == existing().careerId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isCareerOwner(careerId) && (
+        allow get: if canGetSubdoc(careerId, statId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateMutableSubdoc(careerId, statId) && isValidStatistic(incoming(), careerId);
+        allow update: if canUpdateSubdoc(careerId, statId) && isValidStatistic(incoming(), careerId) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'gamesPlayed', 'gamesStarted', 'wins', 'losses', 'winPct',
             'ppg', 'rpg', 'apg', 'spg', 'bpg', 'fgPct', 'threePct', 'ftPct',
             'avgEfficiency', 'totals', 'updatedAt'
-          ])
-        );
-        allow delete: if isVerifiedUser() && isValidId(careerId) && isValidId(statId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
+          ]);
+        allow delete: if canDeleteSubdoc(careerId, statId);
       }
 
       match /attributes/{attrId} {
-        allow get: if isSignedIn() && isValidId(careerId) && isValidId(attrId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(attrId) && isValidAttribute(incoming(), careerId) && incoming().id == attrId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isCareerOwnerAfter(careerId);
-        allow update: if isVerifiedUser() && isValidId(careerId) && isValidId(attrId) && existing().ownerId == request.auth.uid && isValidAttribute(incoming(), careerId) && incoming().id == existing().id && incoming().careerId == existing().careerId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isCareerOwner(careerId) && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['currentValue', 'maxCap', 'updatedAt'])
-        );
-        allow delete: if isVerifiedUser() && isValidId(careerId) && isValidId(attrId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
+        allow get: if canGetSubdoc(careerId, attrId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateMutableSubdoc(careerId, attrId) && isValidAttribute(incoming(), careerId);
+        allow update: if canUpdateSubdoc(careerId, attrId) && isValidAttribute(incoming(), careerId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'currentValue', 'startingValue', 'potentialValue', 'maxCap', 'history', 'lastUpdatedDate', 'updatedAt'
+          ]);
+        allow delete: if canDeleteSubdoc(careerId, attrId);
       }
 
       match /badges/{badgeId} {
-        allow get: if isSignedIn() && isValidId(careerId) && isValidId(badgeId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(badgeId) && isValidBadge(incoming(), careerId) && incoming().id == badgeId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isCareerOwnerAfter(careerId);
-        allow update: if isVerifiedUser() && isValidId(careerId) && isValidId(badgeId) && existing().ownerId == request.auth.uid && isValidBadge(incoming(), careerId) && incoming().id == existing().id && incoming().careerId == existing().careerId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isCareerOwner(careerId) && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['tier', 'updatedAt'])
-        );
-        allow delete: if isVerifiedUser() && isValidId(careerId) && isValidId(badgeId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
+        allow get: if canGetSubdoc(careerId, badgeId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateMutableSubdoc(careerId, badgeId) && isValidBadge(incoming(), careerId);
+        allow update: if canUpdateSubdoc(careerId, badgeId) && isValidBadge(incoming(), careerId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'key', 'description', 'tier', 'maxTier', 'progressPct', 'unlockedAtLabel', 'updatedAt'
+          ]);
+        allow delete: if canDeleteSubdoc(careerId, badgeId);
+      }
+
+      match /trainingSessions/{sessionId} {
+        allow get: if canGetSubdoc(careerId, sessionId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateSubdoc(careerId, sessionId) && isValidTrainingSession(incoming(), careerId);
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      match /progressionHistory/{eventId} {
+        allow get: if canGetSubdoc(careerId, eventId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateSubdoc(careerId, eventId) && isValidProgressionHistory(incoming(), careerId);
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      match /developmentObjectives/{objectiveId} {
+        allow get: if canGetSubdoc(careerId, objectiveId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateMutableSubdoc(careerId, objectiveId) && isValidDevelopmentObjective(incoming(), careerId);
+        allow update: if canUpdateSubdoc(careerId, objectiveId) &&
+          existing().completed == false &&
+          isValidDevelopmentObjective(incoming(), careerId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'currentValue', 'completed', 'completedAtLabel', 'updatedAt'
+          ]);
+        allow delete: if canDeleteSubdoc(careerId, objectiveId);
       }
 
       match /xpTransactions/{txId} {
-        allow get: if isSignedIn() && isValidId(careerId) && isValidId(txId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(txId) && isValidXpTransaction(incoming(), careerId) && incoming().id == txId && incoming().createdAt == request.time && isCareerOwnerAfter(careerId);
+        allow get: if canGetSubdoc(careerId, txId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateSubdoc(careerId, txId) && isValidXpTransaction(incoming(), careerId);
         allow update: if false;
         allow delete: if false;
       }
 
       match /achievements/{achievementId} {
-        allow get: if isSignedIn() && isValidId(careerId) && isValidId(achievementId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(achievementId) && isValidAchievement(incoming(), careerId) && incoming().id == achievementId && incoming().createdAt == request.time && isCareerOwnerAfter(careerId);
+        allow get: if canGetSubdoc(careerId, achievementId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateSubdoc(careerId, achievementId) && isValidAchievement(incoming(), careerId);
         allow update: if false;
-        allow delete: if isVerifiedUser() && isValidId(careerId) && isValidId(achievementId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
+        allow delete: if canDeleteSubdoc(careerId, achievementId);
       }
 
       match /careerEvents/{eventId} {
-        allow get: if isSignedIn() && isValidId(careerId) && isValidId(eventId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(eventId) && isValidCareerEvent(incoming(), careerId) && incoming().id == eventId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isCareerOwnerAfter(careerId);
-        allow update: if isVerifiedUser() && isValidId(careerId) && isValidId(eventId) && existing().ownerId == request.auth.uid && existing().status == 'upcoming' && isValidCareerEvent(incoming(), careerId) && incoming().id == existing().id && incoming().careerId == existing().careerId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isCareerOwner(careerId) && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-        );
-        allow delete: if isVerifiedUser() && isValidId(careerId) && isValidId(eventId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
+        allow get: if canGetSubdoc(careerId, eventId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateMutableSubdoc(careerId, eventId) && isValidCareerEvent(incoming(), careerId);
+        allow update: if canUpdateSubdoc(careerId, eventId) &&
+          existing().status == 'upcoming' &&
+          isValidCareerEvent(incoming(), careerId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if canDeleteSubdoc(careerId, eventId);
       }
 
       match /recruiting/{recruitId} {
-        allow get: if isSignedIn() && isValidId(careerId) && isValidId(recruitId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(recruitId) && isValidRecruiting(incoming(), careerId) && incoming().id == recruitId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isCareerOwnerAfter(careerId);
-        allow update: if isVerifiedUser() && isValidId(careerId) && isValidId(recruitId) && existing().ownerId == request.auth.uid && isValidRecruiting(incoming(), careerId) && incoming().id == existing().id && incoming().careerId == existing().careerId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isCareerOwner(careerId) && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['interestLevel', 'offerStatus', 'updatedAt'])
-        );
-        allow delete: if isVerifiedUser() && isValidId(careerId) && isValidId(recruitId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
+        allow get: if canGetSubdoc(careerId, recruitId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateMutableSubdoc(careerId, recruitId) && isValidRecruiting(incoming(), careerId);
+        allow update: if canUpdateSubdoc(careerId, recruitId) &&
+          isValidRecruiting(incoming(), careerId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['interestLevel', 'offerStatus', 'updatedAt']);
+        allow delete: if canDeleteSubdoc(careerId, recruitId);
       }
 
       match /contracts/{contractId} {
-        allow get: if isSignedIn() && isValidId(careerId) && isValidId(contractId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(contractId) && isValidContract(incoming(), careerId) && incoming().id == contractId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isCareerOwnerAfter(careerId);
-        allow update: if isVerifiedUser() && isValidId(careerId) && isValidId(contractId) && existing().ownerId == request.auth.uid && existing().status != 'Expired' && isValidContract(incoming(), careerId) && incoming().id == existing().id && incoming().careerId == existing().careerId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isCareerOwner(careerId) && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-        );
-        allow delete: if isVerifiedUser() && isValidId(careerId) && isValidId(contractId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
+        allow get: if canGetSubdoc(careerId, contractId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateMutableSubdoc(careerId, contractId) && isValidContract(incoming(), careerId);
+        allow update: if canUpdateSubdoc(careerId, contractId) &&
+          existing().status != 'Expired' &&
+          isValidContract(incoming(), careerId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if canDeleteSubdoc(careerId, contractId);
       }
 
       match /endorsements/{endorsementId} {
-        allow get: if isSignedIn() && isValidId(careerId) && isValidId(endorsementId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(endorsementId) && isValidEndorsement(incoming(), careerId) && incoming().id == endorsementId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isCareerOwnerAfter(careerId);
-        allow update: if isVerifiedUser() && isValidId(careerId) && isValidId(endorsementId) && existing().ownerId == request.auth.uid && existing().status != 'Completed' && isValidEndorsement(incoming(), careerId) && incoming().id == existing().id && incoming().careerId == existing().careerId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isCareerOwner(careerId) && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tier', 'updatedAt'])
-        );
-        allow delete: if isVerifiedUser() && isValidId(careerId) && isValidId(endorsementId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
+        allow get: if canGetSubdoc(careerId, endorsementId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateMutableSubdoc(careerId, endorsementId) && isValidEndorsement(incoming(), careerId);
+        allow update: if canUpdateSubdoc(careerId, endorsementId) &&
+          existing().status != 'Completed' &&
+          isValidEndorsement(incoming(), careerId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tier', 'updatedAt']);
+        allow delete: if canDeleteSubdoc(careerId, endorsementId);
       }
 
       match /relationships/{relationshipId} {
-        allow get: if isSignedIn() && isValidId(careerId) && isValidId(relationshipId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(relationshipId) && isValidRelationship(incoming(), careerId) && incoming().id == relationshipId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isCareerOwnerAfter(careerId);
-        allow update: if isVerifiedUser() && isValidId(careerId) && isValidId(relationshipId) && existing().ownerId == request.auth.uid && isValidRelationship(incoming(), careerId) && incoming().id == existing().id && incoming().careerId == existing().careerId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isCareerOwner(careerId) && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['trustScore', 'updatedAt'])
-        );
-        allow delete: if isVerifiedUser() && isValidId(careerId) && isValidId(relationshipId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
+        allow get: if canGetSubdoc(careerId, relationshipId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateMutableSubdoc(careerId, relationshipId) && isValidRelationship(incoming(), careerId);
+        allow update: if canUpdateSubdoc(careerId, relationshipId) &&
+          isValidRelationship(incoming(), careerId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['trustScore', 'updatedAt']);
+        allow delete: if canDeleteSubdoc(careerId, relationshipId);
       }
 
       match /injuries/{injuryId} {
-        allow get: if isSignedIn() && isValidId(careerId) && isValidId(injuryId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(injuryId) && isValidInjury(incoming(), careerId) && incoming().id == injuryId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isCareerOwnerAfter(careerId);
-        allow update: if isVerifiedUser() && isValidId(careerId) && isValidId(injuryId) && existing().ownerId == request.auth.uid && existing().status == 'Active' && isValidInjury(incoming(), careerId) && incoming().id == existing().id && incoming().careerId == existing().careerId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isCareerOwner(careerId) && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['gamesOut', 'status', 'updatedAt'])
-        );
-        allow delete: if isVerifiedUser() && isValidId(careerId) && isValidId(injuryId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
+        allow get: if canGetSubdoc(careerId, injuryId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateMutableSubdoc(careerId, injuryId) && isValidInjury(incoming(), careerId);
+        allow update: if canUpdateSubdoc(careerId, injuryId) &&
+          existing().status == 'Active' &&
+          isValidInjury(incoming(), careerId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['gamesOut', 'status', 'updatedAt']);
+        allow delete: if canDeleteSubdoc(careerId, injuryId);
       }
 
       match /leagues/{leagueId} {
-        allow get: if isSignedIn() && isValidId(careerId) && isValidId(leagueId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
-        allow create: if isVerifiedUser() && isValidId(careerId) && isValidId(leagueId) && isValidLeague(incoming(), careerId) && incoming().id == leagueId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isCareerOwnerAfter(careerId);
-        allow update: if isVerifiedUser() && isValidId(careerId) && isValidId(leagueId) && existing().ownerId == request.auth.uid && isValidLeague(incoming(), careerId) && incoming().id == existing().id && incoming().careerId == existing().careerId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isCareerOwner(careerId) && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'teamCount', 'updatedAt'])
-        );
-        allow delete: if isVerifiedUser() && isValidId(careerId) && isValidId(leagueId) && existing().ownerId == request.auth.uid && isCareerOwner(careerId);
+        allow get: if canGetSubdoc(careerId, leagueId);
+        allow list: if canListSubdocs(careerId);
+        allow create: if canCreateMutableSubdoc(careerId, leagueId) && isValidLeague(incoming(), careerId);
+        allow update: if canUpdateSubdoc(careerId, leagueId) &&
+          isValidLeague(incoming(), careerId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'teamCount', 'updatedAt']);
+        allow delete: if canDeleteSubdoc(careerId, leagueId);
       }
     }
   }

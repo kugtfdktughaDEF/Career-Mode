@@ -30,11 +30,11 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
 
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
-  const [jerseyNumber, setJerseyNumber] = useState(1);
+  const [jerseyInput, setJerseyInput] = useState('1');
   const [position, setPosition] = useState<Position>('PG');
   const [secondaryPosition, setSecondaryPosition] = useState<SecondaryPosition>('None');
   const [height, setHeight] = useState("6'4\"");
-  const [weight, setWeight] = useState(195);
+  const [weightInput, setWeightInput] = useState('195');
   const [wingspan, setWingspan] = useState("6'8\"");
   const [dominantHand, setDominantHand] = useState<DominantHand>('Right');
   const [country, setCountry] = useState('United States');
@@ -51,11 +51,11 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
     if (!player) return;
     setFirstName(player.firstName);
     setLastName(player.lastName);
-    setJerseyNumber(player.jerseyNumber);
+    setJerseyInput(String(player.jerseyNumber));
     setPosition(player.position);
     setSecondaryPosition(player.secondaryPosition);
     setHeight(player.height);
-    setWeight(player.weight);
+    setWeightInput(String(player.weight));
     setWingspan(player.wingspan);
     setDominantHand(player.dominantHand);
     setCountry(player.country);
@@ -87,20 +87,39 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
     setError(null);
     setSavedFlag(false);
 
+    const parsedJersey = jerseyInput.trim() === '' ? NaN : Number(jerseyInput);
+    const parsedWeight = weightInput.trim() === '' ? NaN : Number(weightInput);
+
     if (!firstName.trim() || !lastName.trim()) {
       setError('First and last name are required.');
       return;
     }
-    if (jerseyNumber < 0 || jerseyNumber > 99) {
-      setError('Jersey number must be between 0 and 99.');
+    if (!Number.isInteger(parsedJersey) || parsedJersey < 0 || parsedJersey > 99) {
+      setError('Jersey number must be a whole number between 0 and 99.');
       return;
     }
-    if (weight < 120 || weight > 400) {
-      setError('Weight must be between 120 and 400 lbs.');
+    if (!Number.isInteger(parsedWeight) || parsedWeight < 120 || parsedWeight > 400) {
+      setError('Weight must be a whole number between 120 and 400 lbs.');
       return;
     }
     if (secondaryPosition === position) {
       setError('Secondary position must differ from primary position.');
+      return;
+    }
+    if (country.trim().length < 2) {
+      setError('Country must be at least 2 characters.');
+      return;
+    }
+    if (dateOfBirth.trim().length < 4) {
+      setError('Provide a valid date of birth.');
+      return;
+    }
+    if (highSchool.trim().length < 2) {
+      setError('High school name must be at least 2 characters.');
+      return;
+    }
+    if (archetype.trim().length < 2) {
+      setError('Select a valid player archetype.');
       return;
     }
 
@@ -109,17 +128,17 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
       await savePlayerBio(career.id, player, {
         firstName: firstName.trim(),
         lastName: lastName.trim(),
-        jerseyNumber,
+        jerseyNumber: parsedJersey,
         position,
         secondaryPosition,
         height,
-        weight,
+        weight: parsedWeight,
         wingspan,
         dominantHand,
         country: country.trim(),
-        dateOfBirth,
+        dateOfBirth: dateOfBirth.trim(),
         highSchool: highSchool.trim(),
-        archetype,
+        archetype: archetype.trim(),
       });
       setSavedFlag(true);
     } catch (err) {
@@ -144,7 +163,13 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
   };
 
   const fullName = `${player.firstName} ${player.lastName}`;
-  const archetypeChoices = ARCHETYPE_OPTIONS[position];
+  const baseChoices = ARCHETYPE_OPTIONS[position];
+  const archetypeChoices =
+    archetype && !baseChoices.includes(archetype) ? [archetype, ...baseChoices] : baseChoices;
+  const topAttributes = [...attributes]
+    .sort((a, b) => b.currentValue - a.currentValue)
+    .slice(0, 6);
+  const unlockedBadges = badges.filter((b) => b.tier !== 'Locked');
 
   return (
     <div className="space-y-6">
@@ -154,9 +179,16 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
             Player Profile
           </h1>
           <p className="text-xs text-[#9499A6] mt-0.5">
-            Biographical record, physical measurables, and starter attribute architecture.
+            Biographical record, physical measurables, and progression identity.
           </p>
         </div>
+        <button
+          type="button"
+          onClick={() => onNavigate('development')}
+          className="px-3.5 py-2 text-xs font-medium bg-[#FF5A1F] hover:bg-[#FF6E38] text-white rounded-md transition-colors self-start sm:self-auto"
+        >
+          Open Development Engine
+        </button>
       </div>
 
       {error && (
@@ -177,7 +209,9 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
                 size="xl"
               />
               <div className="min-w-0 space-y-1">
-                <div className="text-xs text-[#FF5A1F] font-medium">{career.currentStage}</div>
+                <div className="text-xs text-[#FF5A1F] font-medium">
+                  {career.currentStage} · {career.overallRating} OVR
+                </div>
                 <h2 className="font-display text-xl font-semibold text-white truncate">
                   {fullName}
                 </h2>
@@ -203,21 +237,28 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
             </div>
           </div>
 
-          {/* Starter Attribute Architecture */}
+          {/* Top Attribute Architecture */}
           <div className="bg-[#181A1F] border border-white/10 rounded-lg p-5 space-y-4">
             <div className="flex items-center justify-between pb-2 border-b border-white/[0.08]">
               <h3 className="font-display text-sm font-semibold text-white">
-                Attribute Architecture
+                Top Attributes ({attributes.length})
               </h3>
-              <span className="text-[11px] text-[#696F7D]">Phase 2 Ready</span>
+              <button
+                type="button"
+                onClick={() => onNavigate('development')}
+                className="text-[11px] font-medium text-[#FF5A1F] hover:text-[#FF6E38]"
+              >
+                Inspect All →
+              </button>
             </div>
             <div className="space-y-3">
-              {attributes.map((attr) => (
+              {topAttributes.map((attr) => (
                 <div key={attr.id} className="space-y-1">
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-[#9499A6]">{attr.label}</span>
                     <span className="font-mono-tabular text-white">
-                      {attr.currentValue} <span className="text-[#696F7D]">/ {attr.maxCap}</span>
+                      {attr.currentValue}{' '}
+                      <span className="text-[#696F7D]">/ {attr.potentialValue ?? attr.maxCap}</span>
                     </span>
                   </div>
                   <div className="h-1.5 bg-[#0B0C0E] rounded-sm overflow-hidden">
@@ -231,19 +272,27 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
             </div>
           </div>
 
-          {/* Starter Badge Slots */}
+          {/* Active Badges Summary */}
           <div className="bg-[#181A1F] border border-white/10 rounded-lg p-5 space-y-3">
             <div className="flex items-center justify-between pb-2 border-b border-white/[0.08]">
               <h3 className="font-display text-sm font-semibold text-white">
-                Badge Slots
+                Badges ({unlockedBadges.length} / {badges.length})
               </h3>
-              <span className="text-[11px] text-[#696F7D]">Phase 2 Ready</span>
+              <button
+                type="button"
+                onClick={() => onNavigate('development')}
+                className="text-[11px] font-medium text-[#FF5A1F] hover:text-[#FF6E38]"
+              >
+                Badge Lab →
+              </button>
             </div>
             <div className="divide-y divide-white/[0.06]">
-              {badges.map((b) => (
+              {(unlockedBadges.length > 0 ? unlockedBadges : badges).slice(0, 6).map((b) => (
                 <div key={b.id} className="py-2 flex items-center justify-between text-xs">
                   <span className="text-[#F5F6F8]">{b.name}</span>
-                  <span className="text-[#696F7D]">{b.tier}</span>
+                  <span className={b.tier === 'Locked' ? 'text-[#696F7D]' : 'text-[#FF5A1F] font-medium'}>
+                    {b.tier}
+                  </span>
                 </div>
               ))}
             </div>
@@ -294,8 +343,8 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
                 type="number"
                 min={0}
                 max={99}
-                value={jerseyNumber}
-                onChange={(e) => setJerseyNumber(parseInt(e.target.value || '0', 10))}
+                value={jerseyInput}
+                onChange={(e) => setJerseyInput(e.target.value)}
                 className="w-full bg-[#121316] border border-white/10 rounded-md px-3 py-2 text-sm font-mono-tabular text-white focus:outline-none focus:ring-2 focus:ring-[#FF5A1F]"
               />
             </div>
@@ -309,6 +358,9 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
                 onChange={(e) => {
                   const nextPos = e.target.value as Position;
                   setPosition(nextPos);
+                  if (secondaryPosition === nextPos) {
+                    setSecondaryPosition('None');
+                  }
                   if (!ARCHETYPE_OPTIONS[nextPos].includes(archetype)) {
                     setArchetype(ARCHETYPE_OPTIONS[nextPos][0]);
                   }
@@ -373,8 +425,8 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
                 type="number"
                 min={120}
                 max={400}
-                value={weight}
-                onChange={(e) => setWeight(parseInt(e.target.value || '195', 10))}
+                value={weightInput}
+                onChange={(e) => setWeightInput(e.target.value)}
                 className="w-full bg-[#121316] border border-white/10 rounded-md px-3 py-2 text-sm font-mono-tabular text-white focus:outline-none focus:ring-2 focus:ring-[#FF5A1F]"
               />
             </div>

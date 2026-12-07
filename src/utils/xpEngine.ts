@@ -26,6 +26,8 @@ export const XP_CONFIG = {
   minActiveGameXp: 35,
   levelBaseXp: 1000,
   levelStepIncrement: 250,
+  starterProgressionPoints: 2,
+  progressionPointsPerLevel: 3,
 } as const;
 
 export interface GameXpInput {
@@ -133,5 +135,33 @@ export function calculateProgressionFromXp(totalXp: number): ProgressionState {
     progressionLevel: level,
     progressionXpIntoLevel: Math.max(0, remaining),
     progressionXpForNextLevel: needed,
+  };
+}
+
+export interface ProgressionPointsSummary extends ProgressionState {
+  totalPointsEarned: number;
+  progressionPointsSpent: number;
+  availableProgressionPoints: number;
+}
+
+export function calculateLevelAndPoints(
+  totalXp: number,
+  bonusPointsEarned = 0,
+  spentPoints = 0,
+): ProgressionPointsSummary {
+  const state = calculateProgressionFromXp(totalXp);
+  const levelPoints =
+    XP_CONFIG.starterProgressionPoints +
+    Math.max(0, state.progressionLevel - 1) * XP_CONFIG.progressionPointsPerLevel;
+  const totalPointsEarned = levelPoints + Math.max(0, Math.round(bonusPointsEarned));
+  const safeSpent = Math.max(0, Math.round(spentPoints));
+  // Clamp available points >= 0 so game edit/delete XP reversals cannot create negative pools
+  const availableProgressionPoints = Math.max(0, totalPointsEarned - safeSpent);
+
+  return {
+    ...state,
+    totalPointsEarned,
+    progressionPointsSpent: safeSpent,
+    availableProgressionPoints,
   };
 }

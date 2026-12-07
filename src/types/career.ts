@@ -6,6 +6,86 @@ export type DominantHand = 'Right' | 'Left';
 export type PlatformChoice = 'PS5' | 'Xbox Series X' | 'PC' | 'Switch';
 export type MeasurementSystem = 'Imperial' | 'Metric';
 
+export type DevelopmentProfile =
+  | 'early_developer'
+  | 'normal_developer'
+  | 'late_developer'
+  | 'high_potential'
+  | 'low_potential'
+  | 'custom';
+
+export type DevelopmentStage = 'Prospect' | 'Rising' | 'Prime' | 'Veteran';
+
+export type AttributeCategory =
+  | 'Finishing'
+  | 'Shooting'
+  | 'Playmaking'
+  | 'Defense'
+  | 'Physicals';
+
+export type AttributeKey =
+  | 'close_shot'
+  | 'driving_layup'
+  | 'driving_dunk'
+  | 'standing_dunk'
+  | 'post_control'
+  | 'mid_range'
+  | 'three_point'
+  | 'free_throw'
+  | 'pass_accuracy'
+  | 'ball_handle'
+  | 'speed_with_ball'
+  | 'interior_defense'
+  | 'perimeter_defense'
+  | 'steal'
+  | 'block'
+  | 'offensive_rebound'
+  | 'defensive_rebound'
+  | 'speed'
+  | 'agility'
+  | 'strength'
+  | 'vertical'
+  | 'stamina';
+
+export type BadgeCategory =
+  | 'Finishing'
+  | 'Shooting'
+  | 'Playmaking'
+  | 'Defense'
+  | 'Rebounding';
+
+export type BadgeTier =
+  | 'Locked'
+  | 'Bronze'
+  | 'Silver'
+  | 'Gold'
+  | 'Hall of Fame'
+  | 'Legend';
+
+export type TrainingCategory =
+  | 'Shooting'
+  | 'Finishing'
+  | 'Ball Handling'
+  | 'Playmaking'
+  | 'Perimeter Defense'
+  | 'Interior Defense'
+  | 'Rebounding'
+  | 'Physical Conditioning';
+
+export type TrainingDifficulty = 'Standard' | 'Pro' | 'Elite';
+
+export type ProgressionEventType =
+  | 'ovr_change'
+  | 'attribute_upgrade'
+  | 'attribute_decrease'
+  | 'badge_unlock'
+  | 'badge_upgrade'
+  | 'xp_gained'
+  | 'level_up'
+  | 'training_completed'
+  | 'potential_change'
+  | 'objective_completed';
+
 export type NavSectionId =
   | 'dashboard'
   | 'my-careers'
@@ -89,10 +169,20 @@ export interface Career {
   currentSeasonId?: string;
   currentSeasonLabel: string;
   overallRating: number;
+  previousOvr?: number;
+  highestOvr?: number;
+  potentialOvr?: number;
   xpBalance: number;
   progressionLevel: number;
   progressionXpIntoLevel: number;
   progressionXpForNextLevel: number;
+  progressionPoints?: number;
+  progressionPointsSpent?: number;
+  developmentProfile?: DevelopmentProfile;
+  developmentStage?: DevelopmentStage;
+  age?: number;
+  customDevRate?: number;
+  lastProgressionAt?: string;
   playerId: string;
   playerSummary: PlayerSummary;
   careerStatsSummary: CareerStatsSummary;
@@ -337,11 +427,26 @@ export interface XpTransactionRecord {
   careerId: string;
   ownerId: string;
   gameId?: string;
-  type?: 'initial_bonus' | 'game_award' | 'game_edit_adjustment' | 'game_delete_reversal';
+  trainingSessionId?: string;
+  type?:
+    | 'initial_bonus'
+    | 'game_award'
+    | 'game_edit_adjustment'
+    | 'game_delete_reversal'
+    | 'training_award'
+    | 'objective_award'
+    | 'achievement_award';
   amount: number;
   source: string;
   notes?: string;
   createdAt?: unknown;
+}
+
+export interface AttributeHistoryPoint {
+  date: string;
+  value: number;
+  delta: number;
+  source: string;
 }
 
 export interface AttributeRecord {
@@ -352,7 +457,11 @@ export interface AttributeRecord {
   key: string;
   label: string;
   currentValue: number;
+  startingValue?: number;
+  potentialValue?: number;
   maxCap: number;
+  history?: AttributeHistoryPoint[];
+  lastUpdatedDate?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -361,9 +470,69 @@ export interface BadgeRecord {
   id: string;
   careerId: string;
   ownerId: string;
+  key?: string;
   name: string;
   category: string;
-  tier: 'Locked' | 'Bronze' | 'Silver' | 'Gold' | 'Hall of Fame';
+  description?: string;
+  tier: BadgeTier;
+  maxTier?: Exclude<BadgeTier, 'Locked'>;
+  progressPct?: number;
+  unlockedAtLabel?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface TrainingSessionRecord {
+  id: string;
+  careerId: string;
+  ownerId: string;
+  drillKey: string;
+  sessionName: string;
+  category: TrainingCategory;
+  targetAttributeKey: AttributeKey;
+  targetAttributeLabel: string;
+  difficulty: TrainingDifficulty;
+  durationMinutes: number;
+  xpReward: number;
+  attributeGain: number;
+  pointsGain: number;
+  status: 'completed';
+  completedDate: string;
+  completedAtMs: number;
+  createdAt?: unknown;
+}
+
+export interface ProgressionHistoryRecord {
+  id: string;
+  careerId: string;
+  ownerId: string;
+  eventDate: string;
+  eventType: ProgressionEventType;
+  title: string;
+  previousValue: string;
+  newValue: string;
+  source: string;
+  gameId?: string;
+  trainingSessionId?: string;
+  attributeKey?: string;
+  badgeKey?: string;
+  createdAt?: unknown;
+}
+
+export interface DevelopmentObjectiveRecord {
+  id: string;
+  careerId: string;
+  ownerId: string;
+  key: string;
+  title: string;
+  description: string;
+  category: string;
+  targetValue: number;
+  currentValue: number;
+  xpReward: number;
+  pointsReward: number;
+  completed: boolean;
+  completedAtLabel?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -409,6 +578,7 @@ export interface CreatePlayerInput {
   highSchool: string;
   archetype: string;
   startingStage: CareerStage;
+  developmentProfile?: DevelopmentProfile;
 }
 
 export interface CareerWorkspaceData {
@@ -425,4 +595,7 @@ export interface CareerWorkspaceData {
   upcomingEvents: CareerEventRecord[];
   attributes: AttributeRecord[];
   badges: BadgeRecord[];
+  trainingSessions: TrainingSessionRecord[];
+  progressionHistory: ProgressionHistoryRecord[];
+  developmentObjectives: DevelopmentObjectiveRecord[];
 }

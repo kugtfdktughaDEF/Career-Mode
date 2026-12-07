@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { User } from 'lucide-react';
 
 const DEFAULT_PORTRAIT_URL = '/src/assets/images/player_portrait_default_1796595803069.jpg';
@@ -24,6 +24,11 @@ export function PlayerPortrait({
   size = 'lg',
 }: PlayerPortraitProps) {
   const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [src]);
+
   const resolvedSrc = !imgError ? (src || DEFAULT_PORTRAIT_URL) : '';
 
   return (
